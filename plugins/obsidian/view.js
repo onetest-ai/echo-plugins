@@ -54,6 +54,7 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (mview) { mview.destroy(); mview = null }
   })
 
+  let loadSeq = 0
   const st = () => {
     if (!S.kn) S.kn = { data: null, vault: '', tab: 'home', path: '', tree: null, page: null, filter: 'all', q: '', hits: null, open: new Set(), rail: 'links', hist: null, ver: null, edit: null, graph: null, gopt: { hideIndex: true, isolated: true, tags: false, color: 'folder', depth: 0, sel: null, hidden: [] }, gq: '', settings: null, sheet: null, switcher: false, menu: null, busy: {}, error: null, chip: null, lastVault: null, ovr: {}, hl: null, hlKey: '', health: null, ing: null, ingRun: '', home: null, tabs: {} }
     return S.kn
@@ -158,7 +159,9 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (s.gitFor !== v.id) { s.gitFor = v.id; try { s.data = await get(knState()) } catch { /* app restarting */ } }
     if (v.available === false) return
     // Health's number on its tab (Needs you), wherever the vault opens; Home hydrates it from `/home`, and Health loads its view.
-    const h = hl(), want = knHealthLoad(h, { vault: v.id, tab: s.tab, picked: h.picked })
+    const h = hl()
+    const staleHl = !!(h.data && s.health && s.health.vault === v.id && (h.dataSeq || 0) < (s.health.dataSeq || 0))
+    const want = knHealthLoad(staleHl ? { ...h, data: null } : h, { vault: v.id, tab: s.tab, picked: h.picked })
     h.picked = false
     const haveHomeHealth = !!(s.health && s.health.vault === v.id)
     if (s.tab !== 'home' && want === 'count' && !haveHomeHealth && !h.loading) { h.loading = true; loadHealth({ detail: false }).then(() => { h.loading = false; render() }) }
@@ -225,15 +228,14 @@ export async function createKnowledge(ctx, hooks = {}) {
   /** Health's findings, score and history (`/health`, checked by code when asked), stamped with the vault's rev so the
    *  poll sees a change on disk; then the finding shown, with its fix. */
   async function loadHealth({ detail = true } = {}) {
-    const v = vault(), h = hl()
+    const v = vault(), h = hl(), seq = ++loadSeq
     let rev = null
     try { rev = (await get(`api/kn/${enc(v.id)}/rev`)).rev } catch { /* the app restarting */ }
     try {
       const d = await get(`api/kn/${enc(v.id)}/health`)
       if (hl() !== h) return
       if (d.error) { h.error = d.error; return }
-      Object.assign(h, { data: d, rev, at: Date.now(), error: null })
-      st().health = null
+      if (seq >= (h.dataSeq || 0)) Object.assign(h, { data: d, dataSeq: seq, rev, at: Date.now(), error: null })
     } catch (e) { h.error = String(e.message || e); return }
     if (detail) await loadFinding(true)
   }
@@ -262,10 +264,10 @@ export async function createKnowledge(ctx, hooks = {}) {
     // Ingest's sources and runs (an add or a run from the command line, a run ending while another tab shows): every 30 s.
     const gi = s.ing && s.ing.vault === v.id && s.ing.data ? s.ing : null
     if (ticks % 15 === 0 && s.tab !== 'home' && !(gi && gi.run && gi.run.polling)) {
-      const was = gi ? JSON.stringify(gi.data) : JSON.stringify(countsNow())
+      const was = JSON.stringify([gi ? gi.data : null, countsNow()])
       await loadIngest()
-      const nowGi = s.ing && s.ing.vault === v.id && s.ing.data ? JSON.stringify(s.ing.data) : was
-      if (nowGi !== was) render()
+      const nowGi = s.ing && s.ing.vault === v.id && s.ing.data ? s.ing.data : null
+      if (JSON.stringify([nowGi, countsNow()]) !== was) render()
     }
     // Home: what came in, git's commits, a conversation — every 30 s while it shows; a change on disk at once (below).
     const hm0 = s.tab === 'home' && s.home && s.home.vault === v.id && s.home.data ? s.home : null
@@ -274,13 +276,13 @@ export async function createKnowledge(ctx, hooks = {}) {
     try { rev = (await get(`api/kn/${enc(v.id)}/rev`)).rev } catch { return }
     const h = s.hl && s.hl.vault === v.id && s.hl.data ? s.hl : null
     const hs = s.health && s.health.vault === v.id ? s.health : null
-    const known = s.tree ? s.tree.rev : s.graph ? s.graph.rev : h ? h.rev : hm0 ? hm0.data.rev : hs ? hs.rev : null
+    const freshHealthRev = h && (!hs || (h.dataSeq || 0) >= (hs.dataSeq || 0)) ? h.rev : hs ? hs.rev : null
+    const known = s.tree ? s.tree.rev : s.graph ? s.graph.rev : hm0 ? hm0.data.rev : freshHealthRev
     if (!known || rev === known) return
     await loadTree()
     if (s.tab === 'home') await loadHome()
     // Health's findings, its number on the tab and the diff shown follow the change (Home got its summary from `loadHome`).
-    else if (h) await loadHealth({ detail: s.tab === 'health' })
-    else if (hs) await loadHealth({ detail: false })
+    else if (h || hs) await loadHealth({ detail: s.tab === 'health' })
     if (s.edit) {
       // Editing: the file changed under the editor? Say so; never replace what is typed.
       try { const p = await get(`api/kn/${enc(v.id)}/page?path=${enc(s.edit.path)}`); if (p.base && p.base !== s.edit.base) s.edit.conflict = { base: p.base, text: p.text, mtime: p.mtime } } catch { /* gone */ }
@@ -388,12 +390,19 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   const countsNow = () => {
     const s = st()
-    const h = s.hl && s.hl.vault === s.vault && s.hl.data
-    const gi = s.ing && s.ing.vault === s.vault && s.ing.data
-    const hm = s.home && s.home.vault === s.vault && s.home.data
-    const hs = s.health && s.health.vault === s.vault ? s.health : (hm && hm.health) || null
-    const waiting = gi ? knIngestWaiting(gi.runs) : (hm && hm.coming_in ? hm.coming_in.waiting || 0 : 0)
-    const needs = h ? knHealthList(h.findings).needs : (hs ? hs.needs || 0 : 0)
+    const h = s.hl && s.hl.vault === s.vault && s.hl.data ? s.hl : null
+    const gi = s.ing && s.ing.vault === s.vault && s.ing.data ? s.ing : null
+    const hm = s.home && s.home.vault === s.vault && s.home.data ? s.home : null
+    const hs = s.health && s.health.vault === s.vault ? s.health
+      : (hm && hm.data.health ? { ...hm.data.health, dataSeq: hm.dataSeq || 0 } : null)
+    const ingSeq = gi ? gi.dataSeq || 0 : -1
+    const hmSeq = hm && hm.data.coming_in ? hm.dataSeq || 0 : -1
+    const waiting = ingSeq >= 0 && ingSeq >= hmSeq ? knIngestWaiting(gi.data.runs)
+      : hmSeq >= 0 ? hm.data.coming_in.waiting || 0 : 0
+    const hlSeq = h ? h.dataSeq || 0 : -1
+    const hsSeq = hs ? hs.dataSeq || 0 : -1
+    const needs = hlSeq >= 0 && hlSeq >= hsSeq ? knHealthList(h.data.findings).needs
+      : hsSeq >= 0 ? hs.needs || 0 : 0
     return { waiting, needs }
   }
   function tabs() {
@@ -1224,12 +1233,12 @@ export async function createKnowledge(ctx, hooks = {}) {
   const KIND_WORD = { echo: 'from Echo', mail: 'mail', teams: 'Teams chat', web: 'web page' }
   /** The vault's sources, the first open's question, the skill, the runs (`/ingest`); for the tab's number too. */
   async function loadIngest() {
-    const v = vault(), g = ing()
+    const v = vault(), g = ing(), seq = ++loadSeq
     try {
       const d = await get(`api/kn/${enc(v.id)}/ingest`)
       if (ing() !== g) return
       if (d.error) { g.error = d.error; return }
-      Object.assign(g, { data: d, error: null })
+      if (seq >= (g.dataSeq || 0)) Object.assign(g, { data: d, dataSeq: seq, error: null })
     } catch (e) { g.error = String(e.message || e) }
   }
   /** The Ingest tab: the sources, then the run the route names (its review when it waits for one), else the source
@@ -1266,6 +1275,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   async function fetchRun(g, r) {
     const v = vault()
     if (!knRunMayLoad(g, r)) return false
+    const seq = ++loadSeq
     r.loading = true
     const from = r.next
     let d
@@ -1275,7 +1285,10 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (d.error) { r.error = /no run/.test(d.error) ? 'This run isn\'t one of this vault\'s any more.' : d.error; return true }
     // Its row in the list of runs follows it: its state, what it waits for, what it cost.
     const x = r.data, row = ((g.data || {}).runs || []).find((y) => y.id === r.id)
-    if (row) Object.assign(row, { state: x.state, waiting: x.waiting, reason: x.reason, changes: x.changes, kept: x.kept, cost: x.cost, to_answer: x.to_answer })
+    if (row) {
+      Object.assign(row, { state: x.state, waiting: x.waiting, reason: x.reason, changes: x.changes, kept: x.kept, cost: x.cost, to_answer: x.to_answer })
+      if (seq >= (g.dataSeq || 0)) g.dataSeq = seq
+    }
     if (x.state === 'review') await loadReview(r.id)
     else if (g.run === r) g.review = null
     return true
@@ -2057,23 +2070,22 @@ export async function createKnowledge(ctx, hooks = {}) {
   // part comes after the first draw (K11-10). Every title, path, name and message is others' words: `esc()` ──
   function homeSt() {
     const s = st()
-    if (!s.home || s.home.vault !== s.vault) s.home = { vault: s.vault, data: null, error: null, filter: 'all', polls: 0 }
+    if (!s.home || s.home.vault !== s.vault) s.home = { vault: s.vault, data: null, dataSeq: 0, error: null, filter: 'all', polls: 0 }
     return s.home
   }
   async function loadHome() {
     const s = st(), v = vault(), g = homeSt()
     if (!v) return
+    const seq = ++loadSeq
     try {
       const d = await get(`api/kn/${enc(v.id)}/home`)
       if (homeSt() !== g) return
       if (d.error) g.error = d.error
-      else {
-        Object.assign(g, { data: d, error: null })
-        s.health = d.health ? { ...d.health, vault: v.id, rev: d.rev || null } : null
-        // Supersede any older Ingest or Health snapshot while not actively polling/linting, so `countsNow()` stays in
-        // lockstep with Home's cards without duplicate IPCs on Home.
-        if (s.ing && s.ing.vault === v.id && !(s.ing.run && s.ing.run.polling)) s.ing.data = null
-        if (s.hl && s.hl.vault === v.id && !s.hl.linting) s.hl.data = null
+      else if (seq >= (g.dataSeq || 0)) {
+        Object.assign(g, { data: d, dataSeq: seq, error: null })
+        if (!s.health || s.health.vault !== v.id || seq >= (s.health.dataSeq || 0)) {
+          s.health = d.health ? { ...d.health, vault: v.id, rev: d.rev || null, dataSeq: seq } : null
+        }
       }
     } catch (e) { g.error = String(e.message || e) }
     // git is read on a thread of its own: Home asks again until its part is there (a few times, then the 2 s poll's rev).

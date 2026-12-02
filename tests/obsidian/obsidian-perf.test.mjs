@@ -535,4 +535,128 @@ test('explicit catch_up within the first 8s stamps pre-#772 ledgers before runni
   }
 })
 
+test('in-flight loadHome() resolving after navigating to health does not wipe s.hl.data or override newer loadHealth(), and openAdd sheet keeps s.ing.data on Home refresh', async () => {
+  const root = tmp()
+  const rec = makeTwin(root, 'my-twin', 'My Twin')
+  const ledger = {
+    baseline: '2026-11-01T00:00:00.000Z',
+    sources: { 'raw_inbox/new-note.md': { state: 'new', added: '2026-11-02T00:00:00.000Z' } },
+    queued: {},
+    runs: [],
+    keys: 'stamp',
+  }
+  const host = fakeCtx({
+    id: 'obsidian', terminal: true, folders: [root], disk: true, markdown: true, pkg: PKG,
+    store: {
+      'vaults.json': JSON.stringify([rec]),
+      'vaults/my-twin/ingest.json': JSON.stringify(ledger),
+    },
+    echo: { clients: [], threads: [] },
+    profiles: { default: 'p1', profiles: [{ id: 'p1', name: 'Claude' }] },
+  })
+  apply(host)
+
+  const prevStorage = globalThis.localStorage
+  const kvStore = new Map([['obsidian.kn.vault', 'my-twin']])
+  globalThis.localStorage = {
+    getItem: (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+    setItem: (k, v) => { kvStore.set(k, String(v)) },
+    removeItem: (k) => { kvStore.delete(k) },
+  }
+
+  // Allow delaying a specific `home` response to simulate an in-flight `loadHome()` finishing out-of-order.
+  let gateHome = null
+  const unloads = []
+  const clickListeners = []
+  let kv = null
+  let html = ''
+  const clientCtx = {
+    ui: {
+      esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      patch: () => {},
+      notice: () => {},
+    },
+    where: () => ({ view: 'obsidian:knowledge', recall: false }),
+    onUnload: (fn) => { unloads.push(fn) },
+    listen: (ev, fn) => { if (ev === 'click') clickListeners.push(fn) },
+    listenWindow: () => {},
+    go: () => {},
+    render: () => { if (kv) html = kv.view() },
+    call: async (cmd, args) => {
+      const res = await host.run(cmd, args)
+      if (cmd === 'home' && gateHome) await gateHome.promise
+      return res
+    },
+  }
+
+  try {
+    kv = await createKnowledge(clientCtx, { render: () => { html = kv.view() } })
+
+    // (a) Start initial open on `home`, holding `home` response in-flight while the user clicks `Health` and fixes disk.
+    let releaseHome
+    gateHome = { promise: new Promise((r) => { releaseHome = r }) }
+    const initialLoad = kv.load()
+    // Wait until `kn` finished and `home` is awaiting `gateHome`.
+    await new Promise((r) => setTimeout(r, 25))
+
+    // Fix `#unlisted` on disk so the newer `loadHealth()` sees 0 `needs`, while the older in-flight `home` captured `needs = 1`.
+    write(root, 'knowledge/notes/plan.md', '---\ntitle: Notes plan\ntags: [meeting]\n---\n# Notes plan\n\nSee [[topic/plan]] and [Cat](../CATALOG.md).\n')
+    const future = Math.floor(Date.now() / 1000) + 30
+    nfs.utimesSync(npath.join(root, 'knowledge/notes/plan.md'), future, future)
+    const now0 = Date.now
+    Date.now = () => now0() + 5000
+    try {
+      kv.route({ vault: 'my-twin', tab: 'health', path: '' })
+      await kv.loadVault()
+    } finally {
+      Date.now = now0
+    }
+    html = kv.view()
+    assert.match(html, /How Health checks/, 'Health tab rendered its loaded data')
+    assert.equal(kv.badge(), 0, 'newer loadHealth() shows needs=0')
+
+    // Now let the stale in-flight `loadHome()` finish!
+    gateHome = null
+    releaseHome()
+    await initialLoad
+    html = kv.view()
+    assert.match(html, /How Health checks/, 'stale in-flight loadHome() must NOT wipe s.hl.data into a skeleton')
+    assert.equal(kv.badge(), 0, 'stale in-flight loadHome() must NOT override newer loadHealth() badge count')
+
+    // (b) Return to `Home` and open the Add a source sheet (`ing-add`); `s.ing.data` is populated (`raw_inbox/new-note.md` taken).
+    kv.route({ vault: 'my-twin', tab: 'home', path: '' })
+    await kv.loadVault()
+    // Trigger `data-kn="ing-add"` click to open the Add a source sheet and load `ing().data`.
+    const btn = { dataset: { kn: 'ing-add' }, closest: (sel) => (sel === '[data-kn]' ? btn : null) }
+    for (const fn of clickListeners) await fn({ target: btn, preventDefault: () => {}, stopPropagation: () => {} })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(kv.sheetKind(), 'source')
+
+    // Suppose a file `new-note.md` is picked in the open source sheet (which relies on `ing().data.sources` for `taken`
+    // and `ing().data.m365 === false` on the mail tab); switch to mail tab via `src-tab` to verify `d.m365 === false` notice!
+    const mailTab = { dataset: { kn: 'src-tab', knTab: 'mail' }, closest: (sel) => (sel === '[data-kn]' ? mailTab : null) }
+    for (const fn of clickListeners) await fn({ target: mailTab, preventDefault: () => {}, stopPropagation: () => {} })
+    assert.match(kv.overlay(false), /Microsoft 365 sign-in/, 'before Home refresh, sourceSheet knows d.m365 === false from s.ing.data')
+
+    // Now a background review arrives and 30s `tick()` refreshes `Home` while the source sheet stays open!
+    host.files['vaults/my-twin/ingest.json'] = JSON.stringify({
+      ...ledger,
+      sources: { 'raw_inbox/new-note.md': { state: 'waiting', run: 'run-bg', added: '2026-11-02T00:00:00.000Z' } },
+      runs: [{ id: 'run-bg', state: 'review', at: '2026-11-02T00:00:00.000Z', sources: ['raw_inbox/new-note.md'], changes: 2 }],
+    })
+    host.files['vaults/my-twin/ingest/run-bg/review.json'] = JSON.stringify({
+      found: [{ path: 'knowledge/notes/a.md' }, { path: 'knowledge/notes/b.md' }],
+      answers: {},
+    })
+    for (let i = 0; i < 15; i++) await kv.tick()
+
+    assert.equal(kv.badge(), 2, 'Home refresh updates badge from newer home payload')
+    assert.match(kv.overlay(false), /Microsoft 365 sign-in/, 'loadHome() must NOT wipe s.ing.data while Add a source sheet is open')
+  } finally {
+    for (const fn of unloads) fn()
+    globalThis.localStorage = prevStorage
+  }
+})
+
+
 

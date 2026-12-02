@@ -303,3 +303,204 @@ test('QuickJS charCodeAt fast-paths in mask08, mdLinks08, blankCode, and scanPag
   )
 })
 
+test('settingsVaults() outside Knowledge (where().view === "settings") does not hijack navigation via go() or load home', async () => {
+  const root = tmp()
+  const rec = makeTwin(root, 'my-twin', 'My Twin')
+  const host = fakeCtx({
+    id: 'obsidian', terminal: true, folders: [root], disk: true, markdown: true,
+    store: { 'vaults.json': JSON.stringify([rec]) },
+    echo: { clients: [], threads: [] },
+    profiles: { default: 'p1', profiles: [{ id: 'p1', name: 'Claude' }] },
+  })
+  apply(host)
+
+  const prevStorage = globalThis.localStorage
+  const kvStore = new Map([['obsidian.kn.vault', 'my-twin']])
+  globalThis.localStorage = {
+    getItem: (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+    setItem: (k, v) => { kvStore.set(k, String(v)) },
+    removeItem: (k) => { kvStore.delete(k) },
+  }
+
+  const ipcCalls = []
+  const goCalls = []
+  const unloads = []
+  let currentView = 'settings'
+  let kv = null
+  let settingsHtml = ''
+  const clientCtx = {
+    ui: {
+      esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      patch: () => {},
+      notice: () => {},
+    },
+    where: () => ({ view: currentView, recall: false }),
+    onUnload: (fn) => { unloads.push(fn) },
+    listen: () => {},
+    listenWindow: () => {},
+    go: (hash, opts) => { goCalls.push([hash, opts]) },
+    render: () => { if (kv && currentView === 'settings') settingsHtml = kv.settingsVaults() },
+    call: async (cmd, args) => {
+      ipcCalls.push([cmd, args])
+      return host.run(cmd, args)
+    },
+  }
+
+  try {
+    kv = await createKnowledge(clientCtx, { render: () => { if (currentView === 'settings') settingsHtml = kv.settingsVaults() } })
+    settingsHtml = kv.settingsVaults()
+    await new Promise((r) => setTimeout(r, 30))
+
+    assert.match(settingsHtml, /My Twin/)
+    assert.deepEqual(goCalls, [], 'settingsVaults() must never call go() while outside Knowledge')
+    assert.deepEqual(ipcCalls, [['kn', { id: 'my-twin' }]], 'only kn?id=my-twin is fetched in Settings, never home')
+    assert.equal(kv.vault(), null, 'vault stays unselected until Knowledge is opened')
+
+    // Opening Knowledge afterwards reuses `s.gitFor === "my-twin"` without a second `kn` call.
+    currentView = 'obsidian:knowledge'
+    let knHtml = kv.view()
+    for (let i = 0; i < 20 && !knHtml.includes('What\'s new'); i++) {
+      await new Promise((r) => setTimeout(r, 10))
+      knHtml = kv.view()
+    }
+    assert.match(knHtml, /What's new/)
+    assert.deepEqual(ipcCalls, [['kn', { id: 'my-twin' }], ['home', { id: 'my-twin' }]])
+  } finally {
+    for (const fn of unloads) fn()
+    globalThis.localStorage = prevStorage
+  }
+})
+
+test('tick() after switching from home to settings refreshes Health badge on rev change and Ingest badge on 30s poll', async () => {
+  const root = tmp()
+  const rec = makeTwin(root, 'my-twin', 'My Twin')
+  const ledger = {
+    baseline: '2026-11-01T00:00:00.000Z',
+    sources: {},
+    queued: {},
+    runs: [],
+    keys: 'stamp',
+  }
+  const host = fakeCtx({
+    id: 'obsidian', terminal: true, folders: [root], disk: true, markdown: true, pkg: PKG,
+    store: {
+      'vaults.json': JSON.stringify([rec]),
+      'vaults/my-twin/ingest.json': JSON.stringify(ledger),
+    },
+    echo: { clients: [], threads: [] },
+    profiles: { default: 'p1', profiles: [{ id: 'p1', name: 'Claude' }] },
+  })
+  apply(host)
+
+  const prevStorage = globalThis.localStorage
+  const kvStore = new Map([['obsidian.kn.vault', 'my-twin']])
+  globalThis.localStorage = {
+    getItem: (k) => (kvStore.has(k) ? kvStore.get(k) : null),
+    setItem: (k, v) => { kvStore.set(k, String(v)) },
+    removeItem: (k) => { kvStore.delete(k) },
+  }
+
+  const unloads = []
+  let kv = null
+  let html = ''
+  const clientCtx = {
+    ui: {
+      esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      patch: () => {},
+      notice: () => {},
+    },
+    where: () => ({ view: 'obsidian:knowledge', recall: false }),
+    onUnload: (fn) => { unloads.push(fn) },
+    listen: () => {},
+    listenWindow: () => {},
+    go: () => {},
+    render: () => { if (kv) html = kv.view() },
+    call: (cmd, args) => host.run(cmd, args),
+  }
+
+  try {
+    kv = await createKnowledge(clientCtx, { render: () => { html = kv.view() } })
+    html = kv.view()
+    for (let i = 0; i < 20 && !html.includes('What\'s new'); i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(kv.badge(), 1, 'initial Health needs=1 (#unlisted), Ingest waiting=0')
+
+    // Navigate from Home to Settings: s.hl.data and s.ing.data are still null.
+    kv.route({ vault: 'my-twin', tab: 'settings', path: '' })
+    await kv.loadVault()
+    html = kv.view()
+    assert.equal(kv.badge(), 1)
+
+    // 1. Modify disk to fix the unknown tag (#unlisted -> #meeting) so rev changes while on Settings.
+    const fixedNote = '---\ntitle: Notes plan\ntags: [meeting]\n---\n# Notes plan\n\nSee [[topic/plan]] and [Cat](../CATALOG.md).\n'
+    write(root, 'knowledge/notes/plan.md', fixedNote)
+    const future = Math.floor(Date.now() / 1000) + 20
+    nfs.utimesSync(npath.join(root, 'knowledge/notes/plan.md'), future, future)
+    // Wait >2s on host index cache or advance Date.now so host sees new file rev on rebuild.
+    const now0 = Date.now
+    Date.now = () => now0() + 5000
+    try {
+      await kv.tick()
+    } finally {
+      Date.now = now0
+    }
+    assert.equal(kv.badge(), 0, 'tick() on Settings refreshes Health badge when disk rev changes')
+
+    // 2. Simulate a CLI/background ingest review arriving in store; on the 15th tick (30s poll), Ingest badge updates.
+    host.files['vaults/my-twin/ingest.json'] = JSON.stringify({
+      ...ledger,
+      sources: { 'raw_inbox/new-note.md': { state: 'waiting', run: 'run-cli', added: '2026-11-02T00:00:00.000Z' } },
+      runs: [{ id: 'run-cli', state: 'review', at: '2026-11-02T00:00:00.000Z', sources: ['raw_inbox/new-note.md'], changes: 2 }],
+    })
+    host.files['vaults/my-twin/ingest/run-cli/review.json'] = JSON.stringify({
+      found: [{ path: 'knowledge/notes/a.md' }, { path: 'knowledge/notes/b.md' }],
+      answers: {},
+    })
+    for (let i = 0; i < 14; i++) await kv.tick()
+    assert.equal(kv.badge(), 2, '30s tick() on Settings refreshes Ingest waiting badge even when opened via Home')
+  } finally {
+    for (const fn of unloads) fn()
+    globalThis.localStorage = prevStorage
+  }
+})
+
+test('explicit catch_up within the first 8s stamps pre-#772 ledgers before running catchUp()', async () => {
+  const root = tmp()
+  const rec = makeTwin(root)
+  const unloads = []
+  let ledgerKeysDuringCatchUp = null
+  const ctx = fakeCtx({
+    id: 'obsidian', terminal: false, folders: [root], disk: true, markdown: true, pkg: PKG,
+    store: {
+      'vaults.json': JSON.stringify([rec]),
+      'seen.json': JSON.stringify({ since: '2026-11-01' }),
+      // Legacy pre-#772 ledger without `"keys": "stamp"`:
+      'vaults/my-twin/ingest.json': JSON.stringify({ baseline: '2026-11-01T00:00:00.000Z', sources: {}, queued: {}, runs: [] }),
+    },
+    echo: {
+      clients: [],
+      threads: [],
+      calls: (arg) => {
+        if (arg && arg.since) {
+          ledgerKeysDuringCatchUp = JSON.parse(ctx.files['vaults/my-twin/ingest.json']).keys || null
+        }
+        return []
+      },
+      sources: () => [],
+      people: () => [],
+    },
+    profiles: { default: 'p1', profiles: [{ id: 'p1', name: 'Claude' }] },
+  })
+  ctx.onUnload = (fn) => { unloads.push(fn) }
+
+  try {
+    apply(ctx)
+    const res = await ctx.run('catch_up', {})
+    assert.equal(res.ok, true)
+    assert.equal(ledgerKeysDuringCatchUp, 'stamp', 'stampLedgers() completed before catchUp() read calls')
+    assert.equal(JSON.parse(ctx.files['vaults/my-twin/ingest.json']).keys, 'stamp')
+  } finally {
+    for (const fn of unloads) fn()
+  }
+})
+
+

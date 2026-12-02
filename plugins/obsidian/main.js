@@ -6836,13 +6836,19 @@ export function apply(ctx) {
     }
   }
   // The catch-up as a command (the app runs it on start; a test or a terminal asks it).
+  let stamped = null
+  const ensureStamped = () => stamped || (stamped = !ctx.terminal && ctx.echo ? stampLedgers() : Promise.resolve())
   let startupCaughtUp = false
-  ctx.command('catch_up', () => { startupCaughtUp = true; return catchUp() })
+  ctx.command('catch_up', async () => {
+    startupCaughtUp = true
+    await ensureStamped()
+    return catchUp()
+  })
   if (!ctx.terminal && ctx.echo) {
     const runStartupCatchUp = () => {
       if (startupCaughtUp) return
       startupCaughtUp = true
-      stampLedgers().then(() => catchUp()).catch((e) => ctx.log(`catch-up: ${errText(e)}`))
+      ensureStamped().then(() => catchUp()).catch((e) => ctx.log(`catch-up: ${errText(e)}`))
     }
     if (typeof globalThis.setTimeout === 'function') {
       const tm = globalThis.setTimeout(runStartupCatchUp, 8000)

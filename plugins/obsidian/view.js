@@ -141,13 +141,13 @@ export async function createKnowledge(ctx, hooks = {}) {
     const wantId = s.vault || s.lastVault || lastVaultStored() || ''
     try { s.data = await get(wantId ? `api/kn?id=${enc(wantId)}` : 'api/kn') } catch { return }
     if (wantId && vaults().some((v) => v.id === wantId)) s.gitFor = wantId
-    if (!s.vault && vaults().length) {
+    if (!s.vault && shown() && vaults().length) {
       const pickId = (wantId && vaults().some((v) => v.id === wantId)) ? wantId : vaults()[0].id
       s.vault = pickId
       if (!hadVault) setTimeout(() => go(knRouteOf({ vault: pickId, tab: s.tab || 'home', path: here() }), { replace: true }))
     }
     if (s.vault && !vault()) s.vault = ''
-    if (s.vault) await loadVault()
+    if (s.vault && shown()) await loadVault()
   }
   async function loadVault() {
     const s = st(), v = vault()
@@ -233,6 +233,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       if (hl() !== h) return
       if (d.error) { h.error = d.error; return }
       Object.assign(h, { data: d, rev, at: Date.now(), error: null })
+      st().health = null
     } catch (e) { h.error = String(e.message || e); return }
     if (detail) await loadFinding(true)
   }
@@ -260,19 +261,26 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (!v || v.available === false || !shown() || !s.vault) return
     // Ingest's sources and runs (an add or a run from the command line, a run ending while another tab shows): every 30 s.
     const gi = s.ing && s.ing.vault === v.id && s.ing.data ? s.ing : null
-    if (gi && ticks % 15 === 0 && !(gi.run && gi.run.polling)) { const was = JSON.stringify(gi.data); await loadIngest(); if (JSON.stringify(gi.data) !== was) render() }
+    if (ticks % 15 === 0 && s.tab !== 'home' && !(gi && gi.run && gi.run.polling)) {
+      const was = gi ? JSON.stringify(gi.data) : JSON.stringify(countsNow())
+      await loadIngest()
+      const nowGi = s.ing && s.ing.vault === v.id && s.ing.data ? JSON.stringify(s.ing.data) : was
+      if (nowGi !== was) render()
+    }
     // Home: what came in, git's commits, a conversation — every 30 s while it shows; a change on disk at once (below).
     const hm0 = s.tab === 'home' && s.home && s.home.vault === v.id && s.home.data ? s.home : null
     if (hm0 && ticks % 15 === 0) { const was = JSON.stringify(hm0.data); await loadHome(); if (JSON.stringify(hm0.data) !== was) render() }
     let rev
     try { rev = (await get(`api/kn/${enc(v.id)}/rev`)).rev } catch { return }
     const h = s.hl && s.hl.vault === v.id && s.hl.data ? s.hl : null
-    const known = s.tree ? s.tree.rev : s.graph ? s.graph.rev : h ? h.rev : hm0 ? hm0.data.rev : null
+    const hs = s.health && s.health.vault === v.id ? s.health : null
+    const known = s.tree ? s.tree.rev : s.graph ? s.graph.rev : h ? h.rev : hm0 ? hm0.data.rev : hs ? hs.rev : null
     if (!known || rev === known) return
     await loadTree()
     if (s.tab === 'home') await loadHome()
     // Health's findings, its number on the tab and the diff shown follow the change.
     if (h) await loadHealth({ detail: s.tab === 'health' })
+    else if (s.tab !== 'home' && hs) await loadHealth({ detail: false })
     if (s.edit) {
       // Editing: the file changed under the editor? Say so; never replace what is typed.
       try { const p = await get(`api/kn/${enc(v.id)}/page?path=${enc(s.edit.path)}`); if (p.base && p.base !== s.edit.base) s.edit.conflict = { base: p.base, text: p.text, mtime: p.mtime } } catch { /* gone */ }

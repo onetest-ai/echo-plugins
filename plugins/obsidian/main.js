@@ -252,7 +252,8 @@ export function setVaultKey(v, key, value, known = {}) {
     case 'transcript': {
       const b = onOff(text)
       out.minutes.transcript = b
-      if (!b && out.minutes.transcript_mode && out.minutes.transcript_mode !== 'none') out.minutes.transcript_mode = 'none'
+      if (!b) out.minutes.transcript_mode = 'none'
+      else if (out.minutes.transcript_mode === 'none') delete out.minutes.transcript_mode
       break
     }
     case 'transcript_mode': case 'minutes.transcript_mode': case 'transcriptMode': {
@@ -2268,13 +2269,22 @@ export function chatPart(chat) {
 /** A person of Echo's (`participants[].person`) as a link Echo opens. */
 export const personLink = (key) => `echo://person/${String(key).replace(/%/g, '%25').replace(/ /g, '%20')}`
 
+/** Normalize a call date (ISO timestamp, `YYYY/MM/DD`, or `YYYY-MM-DD`) to `YYYY-MM-DD`, else `fallback`. */
+export function sanitizeCallDate(raw, fallback = '') {
+  const s = rsTrim(String(raw ?? ''))
+  const m = /^(\d{4})[-/](\d{2})[-/](\d{2})(?:$|[T\s_])/.exec(s) || /^(\d{4})[-/](\d{2})[-/](\d{2})/.exec(s)
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : fallback
+}
+
 /** The note (export.rs `note_text`): Echo's properties, then `# Title — date` and the minutes' body as Echo gives it
  *  (without its header), then the transcript and the chat when the vault asks for them. `f`: {title, date, meeting,
  *  tag, participants: [{name, person}], duration, client (a wikilink or a name), threads: [names], link, call,
  *  summary, body, transcript, chat}. */
 export function noteText(f) {
   const tags = Array.isArray(f.tags) && f.tags.length ? f.tags : [f.tag]
-  const fm = [`title: ${yamlQuoted(f.title)}`, `date: ${f.date}`, `meeting: ${yamlQuoted(f.meeting)}`, `tags: [${tags.map(yamlItem).join(', ')}]`]
+  const safeDate = sanitizeCallDate(f.date, oneLine(f.date || ''))
+  const fmDate = /^\d{4}-\d{2}-\d{2}$/.test(safeDate) ? safeDate : yamlValue(safeDate)
+  const fm = [`title: ${yamlQuoted(f.title)}`, `date: ${fmDate}`, `meeting: ${yamlQuoted(f.meeting)}`, `tags: [${tags.map(yamlItem).join(', ')}]`]
   const names = []
   for (const p of f.participants || []) { const n = rsTrim(String((p && p.name) || '')); if (n && !names.includes(n)) names.push(n) }
   if (names.length) fm.push(`participants: ${yamlValue(names.join(', '))}`)
@@ -2286,7 +2296,7 @@ export function noteText(f) {
   if (f.client) fm.push(`client: ${yamlQuoted(f.client)}`)
   if ((f.threads || []).length) fm.push(`threads: [${f.threads.map(yamlQuoted).join(', ')}]`)
   fm.push(`source: ${yamlQuoted(f.link)}`, 'origin: echo', `echo_call: ${yamlQuoted(f.call)}`, `summary: ${yamlQuoted(f.summary || '')}`)
-  let text = `---\n${fm.join('\n')}\n---\n\n# ${oneLine(f.title)} — ${f.date}\n\n${rsTrim(String(f.body || ''))}\n`
+  let text = `---\n${fm.join('\n')}\n---\n\n# ${oneLine(f.title)} — ${safeDate}\n\n${rsTrim(String(f.body || ''))}\n`
   if (f.transcript != null) text += `\n## Transcript\n\n${transcriptPart(f.transcript)}\n`
   if (f.chat) text += `\n## Chat\n\n${rsTrim(f.chat)}\n`
   return text
@@ -4939,7 +4949,8 @@ export function apply(ctx) {
       return v.id
     })
     const wantDef = makeDef ?? isDef
-    if (wantDef === true || (!ctx.terminal && wantDef !== false && wasEmpty && !prefs().default)) {
+    const hasValidDef = !!(prefs().default && load().some((x) => x.id === prefs().default))
+    if (wantDef === true || (!ctx.terminal && wantDef !== false && wasEmpty && !hasValidDef)) {
       ctx.store.update('prefs.json', (text) => JSON.stringify({ ...prefsFrom(text), default: id }, null, 2))
     }
     // What Echo finds of its shape (where the pages are, the index, the templates…): nothing is written in the vault.
@@ -5622,6 +5633,7 @@ export function apply(ctx) {
   // The files of `rels` git calls changed, before Echo writes them: a path git can't answer for counts as changed
   // (ruling R30), and `why` says what git said.
   const dirtyOf = async (v, rels) => {
+    if (!Array.isArray(rels) || !rels.length) return { paths: new Set(), why: null }
     try {
       const st = await ctx.git.status(v.root, { paths: rels })
       return { paths: new Set(st.map((x) => x.path)), why: null }
@@ -6091,7 +6103,7 @@ export function apply(ctx) {
   const effectiveTranscriptMode = (v, twinV2 = false) => {
     const m = (v && v.minutes) || {}
     if (typeof m.transcript_mode === 'string' && TRANSCRIPT_MODES.includes(m.transcript_mode)) return m.transcript_mode
-    if (twinV2 && m.mode !== 'off') return 'raw_link'
+    if (twinV2) return 'raw_link'
     return m.transcript ? 'inline' : 'none'
   }
   const effectiveCompileTopics = (v) => Boolean(v && v.minutes && (v.minutes.compile_topics ?? v.minutes.compileTopics))
@@ -7188,12 +7200,14 @@ export function apply(ctx) {
   const cleanFolderBase = (s) => {
     const raw = rsTrim(String(s || '')).replace(/^call:/, '').replace(/[\\/]+$/, '')
     if (!raw) return ''
+    if (/^meeting:/i.test(raw)) return raw.replace(/[\\/]+/g, '_')
     return raw.includes('/') || raw.includes('\\') ? raw.split(/[\\/]/).pop() : raw
   }
   const queuedCallKeys = (c0) => {
     const keys = []
     const push = (k) => { const s = rsTrim(String(k || '')); if (s && !keys.includes(s)) keys.push(s) }
     if (typeof c0 === 'string') {
+      if (/^meeting:/i.test(rsTrim(c0))) push(c0)
       const base = cleanFolderBase(c0)
       const st = stampOf(base)
       if (datedStamp(st)) push(st)
@@ -7204,6 +7218,7 @@ export function apply(ctx) {
     if (c0 && typeof c0 === 'object') {
       for (const f of [c0.stamp, c0.folder, c0.call, c0.name, c0.id]) {
         if (!f) continue
+        if (/^meeting:/i.test(rsTrim(String(f)))) push(String(f))
         const base = cleanFolderBase(f)
         const st = stampOf(base, f === c0.stamp ? String(f) : undefined)
         if (datedStamp(st)) push(st)
@@ -7229,7 +7244,7 @@ export function apply(ctx) {
     }
     if (c0 && typeof c0 === 'object' && c0.title) {
       const wantTitle = asciiLower(oneLine(c0.title))
-      const wantDate = String(c0.date || c0.started_at || '').slice(0, 10)
+      const wantDate = sanitizeCallDate(c0.date, sanitizeCallDate(c0.started_at, ''))
       for (const [k, entry] of Object.entries(map)) {
         if (!entry || typeof entry !== 'object' || !String(k).startsWith('meeting:')) continue
         if (entry.title && asciiLower(oneLine(entry.title)) === wantTitle && (!wantDate || !entry.date || entry.date === wantDate)) {
@@ -7296,7 +7311,7 @@ export function apply(ctx) {
     const primaryKey = keys[0]
     const updatedAt = new Date().toISOString()
     const metaTitle = c0 && typeof c0 === 'object' && c0.title ? oneLine(c0.title) : null
-    const metaDate = c0 && typeof c0 === 'object' ? (String(c0.date || c0.started_at || '').slice(0, 10) || null) : null
+    const metaDate = c0 && typeof c0 === 'object' ? (sanitizeCallDate(c0.date, sanitizeCallDate(c0.started_at, '')) || null) : null
     const stored = {
       mode: entryMode,
       vaultId: entryMode === 'arm' && ids.length ? ids[0] : null,
@@ -7361,7 +7376,7 @@ export function apply(ctx) {
           stamp: c0.stamp || stampOf(callName),
           kind: c0.memo || c0.kind === 'memo' ? 'memo' : 'call',
           title: c0.title || 'Call',
-          date: c0.date || (start ? String(start).slice(0, 10) : today()),
+          date: sanitizeCallDate(c0.date, sanitizeCallDate(start, today())),
           started_at: start,
           ended_at: end,
           duration_min: dur,
@@ -7475,10 +7490,11 @@ export function apply(ctx) {
   }
   const ensureRawCallTranscript = async (v, src, call, entry, how = {}, dirty = CLEAN, commitMode = 'now') => {
     const title = rsTrim(String((src && src.title) || '')) || 'Call'
-    const date = (src && (src.date || (src.started_at ? String(src.started_at).slice(0, 10) : ''))) || today()
+    const date = sanitizeCallDate(src && src.date, sanitizeCallDate(src && src.started_at, today()))
     const payload = buildRawTranscriptPayload(src, how, title, date)
     if (!payload) return { rawRel: null, writtenRaw: [] }
     const fromId = srcIdOf(call, src && src.stamp)
+    const trLedgerId = `transcript:${fromId}`
     const isRegularFile = (rel) => {
       if (!rel || pathProblem(rel) !== null) return false
       const st = statSafe(v, rel)
@@ -7488,11 +7504,23 @@ export function apply(ctx) {
       return { rawRel: entry.raw, writtenRaw: [] }
     }
     const l = ledger(v)
-    const prevLedgerHit = Object.entries(l.sources || {}).find(([p, e]) => e && e.from === fromId && e.by === 'transcript' && isRegularFile(p))
+    const prevLedgerHit = Object.entries(l.sources || {}).find(
+      ([p, e]) => e && e.by === 'transcript' && (e.from === trLedgerId || e.from === fromId) && isRegularFile(p)
+    )
     if (prevLedgerHit) return { rawRel: prevLedgerHit[0], writtenRaw: [] }
 
     const base = sourcesDirOf(v)
     const channel = callChannelOf(src, how)
+    // Reject intra-vault directory symlinks or non-directory targets at `raw_inbox` or `raw_inbox/<channel>`
+    let dirPrefix = ''
+    for (const seg of `${base}/${channel}`.split('/').filter(Boolean)) {
+      dirPrefix = dirPrefix ? `${dirPrefix}/${seg}` : seg
+      if (pathProblem(dirPrefix) !== null) throw new Error(pathProblem(dirPrefix))
+      const dSt = statSafe(v, dirPrefix)
+      if (dSt && (dSt.kind === 'link' || dSt.real == null || dSt.kind !== 'dir')) {
+        throw new Error(`${dirPrefix} is not a regular folder inside the vault`)
+      }
+    }
     const slug = slugify(title) || 'call'
     const baseStem = fitName(`${date}-${slug}`, payload.ext).replace(/-+$/, '')
     const baseName = `${baseStem}${payload.ext}`
@@ -7525,7 +7553,7 @@ export function apply(ctx) {
         continue
       }
       const existingEntry = l.sources && l.sources[cand]
-      if (existingEntry && existingEntry.from && existingEntry.from !== fromId) continue
+      if (existingEntry && existingEntry.from && existingEntry.from !== trLedgerId && existingEntry.from !== fromId) continue
       if (v.commit && commitMode !== 'off') {
         const dCand = absorbPending(v, await dirtyOf(v, [cand]))
         for (const p of dCand.paths) dirty.paths.add(p)
@@ -7545,7 +7573,7 @@ export function apply(ctx) {
     const finalSha = (statSafe(v, chosen, { sha: true }) || {}).sha || wantSha
     updateLedger(v, (x) => {
       if (!x.sources[chosen]) {
-        x.sources[chosen] = { sha256: finalSha, added: new Date().toISOString(), by: 'transcript', state: 'done', from: fromId }
+        x.sources[chosen] = { sha256: finalSha, added: new Date().toISOString(), by: 'transcript', state: 'done', from: trLedgerId }
       }
     })
     return { rawRel: chosen, writtenRaw }
@@ -7553,7 +7581,7 @@ export function apply(ctx) {
   // The facts of a call's note from Echo's source (`echo.read('source')`), and the note's text.
   const noteOf = async (v, src, call, opts = {}) => {
     const title = rsTrim(String(src.title || '')) || 'Call'
-    const date = src.date || (src.started_at ? String(src.started_at).slice(0, 10) : today())
+    const date = sanitizeCallDate(src.date, sanitizeCallDate(src.started_at, today()))
     const minutes = src.minutes || {}
     const summary = clampSummary220(noteSummary(minutes))
     const transcript = opts.transcript ? (src.transcript || null) : null
@@ -8028,7 +8056,7 @@ export function apply(ctx) {
     }
     // git first: from the check that the note is as Echo left it to the write, nothing slow runs.
     const cands = [mine && mine.kind === 'file' ? entry.path : null, ...(twinV2 ? [] : [indexRel, logRel])].filter(Boolean)
-    const dirty = v.commit && commitMode !== 'off' ? await dirtyOf(v, cands) : { paths: new Set(), why: null }
+    const dirty = v.commit && commitMode !== 'off' && cands.length ? await dirtyOf(v, cands) : { paths: new Set(), why: null }
     absorbPending(v, dirty)
     // In a batch (past minutes), a file an earlier save of the batch wrote, unchanged since, is Echo's too.
     if (how.batch && dirty.paths.size) for (const [p, it] of how.batch) if (dirty.paths.has(p) && it.sha && (statSafe(v, p, { sha: true }) || {}).sha === it.sha) dirty.paths.delete(p)
@@ -8061,6 +8089,16 @@ export function apply(ctx) {
       const name = noteFileName(naming, n.date, n.title, manual ? how.stem : null)
       for (let tries = 0; ; tries++) {
         rel = freeNote(v, `${notesDir}/${name}`)
+        if (v.commit && commitMode !== 'off') {
+          const dRel = absorbPending(v, await dirtyOf(v, [rel]))
+          if (how.batch && dRel.paths.size) {
+            for (const [p, it] of how.batch) {
+              if (dRel.paths.has(p) && it.sha && (statSafe(v, p, { sha: true }) || {}).sha === it.sha) dRel.paths.delete(p)
+            }
+          }
+          for (const p of dRel.paths) dirty.paths.add(p)
+          if (dRel.why && !dirty.why) dirty.why = dRel.why
+        }
         try { ctx.fs.write(v.root, rel, n.text, { createNew: true }); break } catch (e) {
           if (!/is there already/.test(errText(e)) || tries > 5) throw e
         }
@@ -8083,7 +8121,7 @@ export function apply(ctx) {
       const kbRes = await kbIndexVault(ctx, v, null, {
         logEntry,
         today: today(),
-        cleanPaths: new Set(written),
+        cleanPaths: new Set(written.filter((p) => !dirty.paths.has(p))),
         dirtyCheck: async (rels) => {
           if (!v.commit || commitMode === 'off' || !rels.length) return CLEAN
           const d = absorbPending(v, await dirtyOf(v, rels))
@@ -8791,19 +8829,7 @@ export function apply(ctx) {
     if (Array.isArray(vaults)) return { ...(out[0] || {}), saved: out }
     return { saved: out }
   })
-  own('save_call_smart', (args = {}) => {
-    const next = { ...(args || {}) }
-    if (next.transcriptMode == null && next.transcript == null) {
-      const tid = next.vault || next.vaultId
-      if (tid) {
-        try {
-          const v = find(load(), tid)
-          if (available(v) && isTwinV2Now(v) && !(v.minutes && v.minutes.transcript_mode)) next.transcriptMode = 'raw_link'
-        } catch { /* save_minutes handles validation */ }
-      }
-    }
-    return own.save_minutes(next)
-  })
+  own('save_call_smart', (args = {}) => own.save_minutes(args))
   // What the call's page shows: its record, the vaults that will take it, the ones offering an update (stale).
   ctx.command('call_state', ({ call: c, threads, profile }) => {
     const call = callId(c)
@@ -8846,7 +8872,7 @@ export function apply(ctx) {
     let rawPreviewPath = null
     if (trMode === 'raw_link') {
       const title0 = rsTrim(String(src.title || '')) || 'Call'
-      const date0 = src.date || (src.started_at ? String(src.started_at).slice(0, 10) : today())
+      const date0 = sanitizeCallDate(src.date, sanitizeCallDate(src.started_at, today()))
       const payload = buildRawTranscriptPayload(src, {}, title0, date0)
       if (payload) {
         const slug0 = slugify(title0) || 'call'
@@ -9141,7 +9167,8 @@ export function apply(ctx) {
       return v.id
     })
     const wantDef = makeDef ?? isDef
-    if (wantDef === true || (!ctx.terminal && wantDef !== false && wasEmpty && !prefs().default)) {
+    const hasValidDef = !!(prefs().default && load().some((x) => x.id === prefs().default))
+    if (wantDef === true || (!ctx.terminal && wantDef !== false && wasEmpty && !hasValidDef)) {
       ctx.store.update('prefs.json', (text) => JSON.stringify({ ...prefsFrom(text), default: id }, null, 2))
     }
     try { await redetect(id) } catch (e) { ctx.log(`detect ${id}: ${errText(e)}`) }

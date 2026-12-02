@@ -57,7 +57,7 @@ test('files picked in the system\'s picker when none were handed over (a dropped
 
 test('a call becomes a source: Echo\'s minutes, the transcript and chat only when asked; another profile only "anyway"', async () => {
   const c = '2026-11-05_090012-weekly-sync'
-  const w = world({ calls: [call(c, 'Weekly delivery sync', { transcript: '# Transcript\n\n- **Dana Reyes**: The budget stays between us.\n', chat: [{ at: '2026-11-05T09:10:00+02:00', from: 'Sam Rivera', text: 'Slides are in the channel.', files: [] }] }), call('2026-11-06_100000-pricing', 'Pricing review', { profile: 'client-x', notes: '# Pricing review\n\n- Per seat.\n' })] })
+  const w = world({ twin1: true, calls: [call(c, 'Weekly delivery sync', { transcript: '# Transcript\n\n- **Dana Reyes**: The budget stays between us.\n', chat: [{ at: '2026-11-05T09:10:00+02:00', from: 'Sam Rivera', text: 'Slides are in the channel.', files: [] }] }), call('2026-11-06_100000-pricing', 'Pricing review', { profile: 'client-x', notes: '# Pricing review\n\n- Per seat.\n' })] })
   const v = await w.vault('Twin', { minutes: 'off' })
   const note = (await w.ctx.run('save_minutes', { call: c, vault: v.id })).path
   const a = await w.ctx.run('add_source', { vault: v.id, kind: 'call', call: c })

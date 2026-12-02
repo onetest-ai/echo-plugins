@@ -919,7 +919,7 @@ export async function createKnowledge(ctx, hooks = {}) {
         ${row('Transcript storage', 'Verbatim transcripts in <code>raw_inbox/</code> stay write-once and link via YAML <code>raw:</code> without bloating the note body.', sel('transcript_mode', [['raw_link', 'Verbatim in raw_inbox/ + raw: link'], ['inline', 'Inline in note'], ['none', 'Notes only']], trMode))}
         ${row('Index, Registers &amp; Topics', 'Deterministic 0-token sync updates <code>INDEX.md</code>, <code>notes/INDEX.md</code>, <code>LOG.md</code> and registers; auto-compile runs Claude in the background when topics match.', sel('compile_topics', [['false', 'Update INDEX.md & Registers + flag behind topics'], ['true', 'Also auto-compile behind topic pages']], compTopics))}
         ${row('As', `<code>${esc(P.notes || 'notes')}/${esc(P.naming || '{date}-{slug}.md')}</code> · a row in <code>${esc((P.index || 'the index').split('/').pop())}</code> · client and thread in the properties · tag`, `<input class="set-in sm" data-kn-set="tag" value="${esc(x.meeting_tag)}" aria-label="The tag meeting notes get">`)}
-        ${row('Also include', 'The transcript and the meeting chat stay in Echo unless you add them.', `<label class="kn-check"><input type="checkbox" data-kn-set="transcript"${m.transcript ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-set="chat"${m.chat ? ' checked' : ''}> Chat</label>`)}
+        ${row('Also include', 'The transcript and the meeting chat stay in Echo unless you add them.', `<label class="kn-check"><input type="checkbox" data-kn-set="transcript"${trMode !== 'none' ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-set="chat"${m.chat ? ' checked' : ''}> Chat</label>`)}
         ${row('Preview', 'How a call lands here: the newest call\'s note and its index row. Nothing is written.', '<button class="btn ghost sm" data-kn="sample">Preview…</button>')}
         ${past}
       </div></section>
@@ -2664,12 +2664,16 @@ export async function createKnowledge(ctx, hooks = {}) {
     try {
       const r = await run('kn_save_minutes', args, busy)
       if (r && r.mismatch) return r
+      if (typeof loadCall === 'function' && S.selected) await loadCall(S.selected)
+      if (r && r.state === 'kept') S.notice = 'You changed that note in the vault, so Echo kept your version.'
+      else if (r && r.path) {
+        const msg = `Saved to ${r.path}${r.commit && !/^(off|skipped)/.test(r.commit) ? ', committed' : ''}.`
+        S.notice = msg
+        setTimeout(() => { if (S.notice === msg) { S.notice = null; render() } }, 4000)
+      }
       st().sheet = null
       st().chip = null
-      if (typeof loadCall === 'function' && S.selected) await loadCall(S.selected)
       render()
-      if (r && r.state === 'kept') say('You changed that note in the vault, so Echo kept your version.')
-      else if (r && r.path) done(`Saved to ${r.path}${r.commit && !/^(off|skipped)/.test(r.commit) ? ', committed' : ''}.`)
       return r
     } catch (e) { if (st().sheet) { st().sheet.error = String(e.message || e); render() } else say(`Not saved: ${e.message || e}`) }
   }
@@ -2988,10 +2992,10 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'choose': try { await run('kn_call_choice', { call: d.knCall, vault: d.vault || null }); s.chip = null; if (typeof loadCall === 'function') await loadCall(S.selected); render() } catch (err) { say(String(err.message || err)) } return
       case 'queue-settings': {
         const targetVault = d.id || s.vault
-        dropSheet()
         s.scrollTo = 'vs-minutes'
+        if (targetVault) goVault(targetVault, 'settings')
+        dropSheet()
         render()
-        if (targetVault) return goVault(targetVault, 'settings')
         return
       }
       case 'queue-reset': {
@@ -2999,8 +3003,8 @@ export async function createKnowledge(ctx, hooks = {}) {
         if (!x || x.kind !== 'queue') return
         try {
           await run('kn_queue_call', { call: x.callObj || x.call, reset: true }, 'queueCall')
-          s.sheet = null
           await loadCall()
+          s.sheet = null
           render()
         } catch (err) { x.error = String(err.message || err); render() }
         return
@@ -3016,11 +3020,13 @@ export async function createKnowledge(ctx, hooks = {}) {
             transcriptMode: skip ? null : x.transcriptMode,
             compileTopics: skip ? false : !!x.compileTopics,
           }, 'queueCall')
-          s.sheet = null
           await loadCall()
-          render()
           const vName = !skip && (((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).find((vx) => vx.id === x.vault) || {}).name
-          done(skip ? 'This call will not be saved to Knowledge.' : `Queued for ${vName || (r && r.queued && r.queued.vaultId) || 'Knowledge'} when minutes finish.`)
+          const msg = skip ? 'This call will not be saved to Knowledge.' : `Queued for ${vName || (r && r.queued && r.queued.vaultId) || 'Knowledge'} when minutes finish.`
+          S.notice = msg
+          s.sheet = null
+          render()
+          setTimeout(() => { if (S.notice === msg) { S.notice = null; render() } }, 4000)
         } catch (err) { x.error = String(err.message || err); render() }
         return
       }

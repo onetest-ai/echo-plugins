@@ -523,3 +523,171 @@ test('(e) speaker-attributed .md raw_inbox fallback, write-once immutability dis
     for (const fn of unloads) fn()
   }
 })
+
+test('(f) Round 1 review regressions: empty-paths git.status + new-note dirtyOf, Connect mayLead sheet ordering, Settings transcript sync + vaults[] on minutes=off, ISO date sanitization + intra-vault raw_inbox symlink guard', { skip: !hasGit }, async () => {
+  const w = world({ git: true, terminal: false })
+  const dir = npath.join(w.base, 'review-r1-twin')
+  seedTwinV2ForAutomation(dir)
+  // Seed a committed note that the user then deletes without committing (`D` in git status)
+  const preDeletedNote = 'knowledge/notes/2026-12-02-uncommitted-deleted-note.md'
+  write(dir, preDeletedNote, '---\ntitle: "Old"\ndate: 2026-12-02\ntags: [meeting]\nsummary: "Old."\n---\n\n# Old\n')
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  gitOut(root, 'init', '-q', '--initial-branch=main')
+  gitOut(root, 'add', '-A')
+  gitOut(root, 'commit', '-q', '-m', 'Initial commit')
+
+  // Enforce CodeMie Connect's Rust `vault_git.rs` contract: `paths` must have 1..=1000 items!
+  const origGitStatus = w.ctx.git.status.bind(w.ctx.git)
+  w.ctx.git.status = async (r, opts = {}) => {
+    if (!opts || !Array.isArray(opts.paths) || opts.paths.length < 1 || opts.paths.length > 1000) {
+      throw new Error('this needs 1 to 1,000 paths')
+    }
+    return origGitStatus(r, opts)
+  }
+
+  // Simulate stale prefs.default pointing to a deleted vault before connecting the first vault
+  w.ctx.store.write('prefs.json', JSON.stringify({ default: 'ghost-removed-vault' }))
+  const added = await w.ctx.run('add', { root, name: 'Review Twin', minutes: 'off', commit: true, anyway: true, wait: false })
+  assert.equal((await w.ctx.run('vaults_summary', {})).defaultVaultId, added.id, 'heals stale default on first vault add')
+
+  // 1 & 3 & 4a: `minutes: 'off'`, `vaults: [added.id]`, ISO timestamp `date: '2026-12-02T11:10:00Z'`, Base64 `/` Graph id, strict `git.status`!
+  const graphId = 'meeting:AAMkAG1/2b+3c=='
+  await w.ctx.run('queue_call', { call: { id: graphId, title: 'ISO Date Sync' }, vaultId: added.id })
+  const ckQueued = await w.ctx.run('call_knowledge', { call: { id: graphId, notes: false } })
+  assert.equal(ckQueued.queued?.vaultId, added.id, 'Base64 slash Graph ID preserved in queued-calls')
+
+  const vttText = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\n<v Alex Rivera>Testing strict git status and ISO dates.</v>\n'
+  const resIso = await w.ctx.run('save_call_smart', {
+    call: {
+      id: graphId,
+      channel: 'teams',
+      title: 'ISO Date Sync',
+      date: '2026-12-02T11:10:00Z',
+      notes: '# ISO Date Sync\n\n## Summary\n\nClean ISO date normalization.\n',
+    },
+    vaults: [added.id],
+    vttText,
+  })
+  assert.equal(resIso.state, 'saved')
+  assert.equal(resIso.path, 'knowledge/notes/2026-12-02-iso-date-sync.md')
+  assert.equal(resIso.rawPath, 'raw_inbox/teams/2026-12-02-iso-date-sync.vtt', 'vaults:[id] on minutes=off still writes raw_link vtt')
+  assert.match(resIso.commit, /^[0-9a-f]{40}$/, 'strict git.status never failed on empty paths')
+  const isoNoteText = read(root, resIso.path)
+  assert.match(isoNoteText, /\ndate: 2026-12-02\n/, 'frontmatter date sanitized to YYYY-MM-DD')
+
+  // 1b: Delete `preDeletedNote` without committing (`D` in git status), then save a new call that lands on `preDeletedNote`:
+  // `dirtyOf(v, [rel])` must exclude `preDeletedNote` from Echo's commit!
+  nfs.unlinkSync(npath.join(root, preDeletedNote))
+  assert.match(gitOut(root, 'status', '--porcelain', '--', preDeletedNote), /^ D /)
+  const resDirtyRel = await w.ctx.run('save_minutes', {
+    call: {
+      id: 'meeting:dirty-rel-check',
+      title: 'Uncommitted Deleted Note',
+      date: '2026-12-02',
+      notes: '# Uncommitted Deleted Note\n\n## Summary\n\nShould not sweep uncommitted deletion into git commit.\n',
+    },
+    vaultId: added.id,
+    transcriptMode: 'none',
+  })
+  assert.equal(resDirtyRel.path, preDeletedNote)
+  assert.equal(
+    gitOut(root, 'show', '--name-only', '--format=', 'HEAD').split('\n').includes(preDeletedNote),
+    false,
+    'dirty rel with uncommitted git deletion must NOT be committed by Echo'
+  )
+  // Restore clean git state on preDeletedNote for subsequent checks
+  gitOut(root, 'add', preDeletedNote)
+  gitOut(root, 'commit', '-q', '-m', 'Commit user note')
+
+  // 3b: Settings `Transcript` checkbox reflects `trMode !== 'none'` (`checked` on twin@2) and toggling `transcript` off/on syncs `transcript_mode`
+  const afterOff = await w.ctx.run('set', { id: added.id, key: 'transcript', value: 'false' })
+  assert.equal(afterOff.minutes.transcript_mode, 'none')
+  assert.equal((await w.ctx.run('vaults_summary', {})).vaults[0].transcriptMode, 'none')
+  const afterOn = await w.ctx.run('set', { id: added.id, key: 'transcript', value: 'true' })
+  assert.equal(afterOn.minutes.transcript, true)
+  assert.equal((await w.ctx.run('vaults_summary', {})).vaults[0].transcriptMode, 'raw_link')
+
+  // 2: CodeMie Connect `mayLead` ordering: `go` on `queue-settings` and `notice` on `queue-go` MUST fire while `kv.sheetKind() === 'queue'`!
+  const unloads = []
+  const listeners = new Map()
+  const leadEvents = []
+  let kv = null
+  const kForUi = await w.ctx.run('call_knowledge', { call: { name: '2026-12-02_170000-ui-call', notes: false } })
+  const clientCtx = {
+    ui: {
+      esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      patch: () => {},
+      notice: (msg) => { if (msg) leadEvents.push({ op: 'notice', msg, sheetKind: kv ? kv.sheetKind() : null }) },
+    },
+    where: () => ({ view: 'calls', recall: false }),
+    onUnload: (fn) => unloads.push(fn),
+    listen: (ev, fn) => { listeners.set(ev, fn) },
+    listenWindow: () => {},
+    go: (hash) => { leadEvents.push({ op: 'go', hash, sheetKind: kv ? kv.sheetKind() : null }) },
+    render: () => {},
+    call: (cmd, args) => w.ctx.run(cmd, args),
+  }
+  try {
+    kv = await createKnowledge(clientCtx, {
+      render: () => {},
+      call: () => ({ name: '2026-12-02_170000-ui-call', title: 'UI Call', notes: false, knowledge: kForUi }),
+    })
+    kv.route({ vault: added.id, tab: 'settings', path: '' })
+    await kv.load()
+    await kv.loadVault()
+    const settingsHtml = kv.view()
+    assert.match(settingsHtml, /data-kn-set="transcript" checked/, 'Twin v2 Settings Transcript checkbox renders checked when raw_link is active')
+
+    const click = listeners.get('click')
+    const fakeEl = (dataset) => ({
+      dataset,
+      hasAttribute: () => false,
+      matches: () => false,
+      closest: (sel) => (sel === '[data-kn]' ? { dataset, closest: () => null } : null),
+    })
+
+    // Open queue sheet via pre-minutes chip click
+    await click({ target: fakeEl({ kn: 'chip', knCall: '2026-12-02_170000-ui-call' }), preventDefault: () => {} })
+    assert.equal(kv.sheetKind(), 'queue')
+
+    // Click queue-settings -> `go` MUST see `sheetKind === 'queue'` before the sheet closes!
+    await click({ target: fakeEl({ kn: 'queue-settings', id: added.id }), preventDefault: () => {} })
+    const goEv = leadEvents.find((e) => e.op === 'go')
+    assert.ok(goEv, 'expected ctx.go on queue-settings')
+    assert.equal(goEv.sheetKind, 'queue', 'ctx.go must run while queue sheet is still open so Connect mayLead allows navigation')
+    assert.equal(kv.sheetKind(), null)
+
+    // Re-open queue sheet and click queue-go -> `notice` MUST see `sheetKind === 'queue'` before the sheet closes!
+    await click({ target: fakeEl({ kn: 'chip', knCall: '2026-12-02_170000-ui-call' }), preventDefault: () => {} })
+    assert.equal(kv.sheetKind(), 'queue')
+    await click({ target: fakeEl({ kn: 'queue-go' }), preventDefault: () => {} })
+    const noticeEv = leadEvents.find((e) => e.op === 'notice')
+    assert.ok(noticeEv, 'expected ctx.ui.notice on queue-go')
+    assert.equal(noticeEv.sheetKind, 'queue', 'ctx.ui.notice must run while queue sheet is still open so Connect mayLead shows toast')
+    assert.equal(kv.sheetKind(), null)
+  } finally {
+    for (const fn of unloads) fn()
+  }
+
+  // 4b: Intra-vault directory symlink `raw_inbox/echo -> ../knowledge/topics` MUST be rejected!
+  const echoRawDir = npath.join(root, 'raw_inbox/echo')
+  if (nfs.existsSync(echoRawDir)) nfs.rmSync(echoRawDir, { recursive: true, force: true })
+  nfs.symlinkSync('../knowledge/topics', echoRawDir)
+  await assert.rejects(
+    w.ctx.run('save_call_smart', {
+      call: {
+        id: 'call:symlink-attack',
+        channel: 'echo',
+        title: 'Symlink Escape Attempt',
+        date: '2026-12-02',
+        notes: '# Symlink Escape\n\n## Summary\n\nBlocked.\n',
+      },
+      vaultId: added.id,
+      vttText,
+    }),
+    /not a regular folder|link/i
+  )
+  assert.equal(exists(root, 'knowledge/topics/2026-12-02-symlink-escape-attempt.vtt'), false, 'never wrote through intra-vault directory symlink')
+})

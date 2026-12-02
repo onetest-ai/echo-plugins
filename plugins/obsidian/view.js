@@ -353,14 +353,22 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
 
   // ── the header: Knowledge, the switcher, the vault's place, actions ──
+  const vaultHealthScore = (v) => {
+    const s = st(), h = s.hl && s.hl.vault === v.id && s.hl.data && s.hl.data.score ? s.hl.data.score.total : null
+    if (typeof h === 'number') return h
+    const hm = s.home && s.home.vault === v.id && s.home.data && s.home.data.health ? s.home.data.health.score : null
+    if (typeof hm === 'number') return hm
+    return typeof v.health_score === 'number' ? v.health_score : null
+  }
+  const healthScorePill = (score) => (typeof score === 'number' ? `<span class="kn-hscore${score >= 90 ? ' ok' : score < 70 ? ' low' : ''}">Health ${nf(score)}</span>` : '')
   function switcherMenu() {
-    const e = knSwitcherEntries(vaults().map((x) => ({ ...x, pages: pagesNow(x) })), recallOn(), [])
+    const e = knSwitcherEntries(vaults().map((x) => ({ ...x, pages: pagesNow(x), health_score: vaultHealthScore(x) })), recallOn(), [])
     const s = st()
     const item = (x) => {
       switch (x.kind) {
         case 'head': return `<div class="kn-menu-h">${esc(x.label)}</div>`
         case 'sep': return '<div class="menu-sep" role="separator"></div>'
-        case 'vault': return `<button class="menu-item kn-mi${x.id === s.vault ? ' on' : ''}" role="menuitem" data-kn="vault" data-id="${esc(x.id)}"><span class="kn-gem sm">${IC.gem}</span><span class="grow">${esc(x.name)}</span><span class="kn-mi-r">${x.available ? `${x.pages == null ? '' : `${nf(x.pages)} pages`}${x.star ? ' · ★ minutes' : ''}` : 'folder not found'}</span></button>`
+        case 'vault': return `<button class="menu-item kn-mi${x.id === s.vault ? ' on' : ''}" role="menuitem" data-kn="vault" data-id="${esc(x.id)}"><span class="kn-gem sm">${IC.gem}</span><span class="grow">${esc(x.name)}</span>${x.available && x.healthScore != null ? healthScorePill(x.healthScore) : ''}<span class="kn-mi-r">${x.available ? `${x.pages == null ? '' : `${nf(x.pages)} pages`}${x.star ? ' · ★ minutes' : ''}` : 'folder not found'}</span></button>`
         case 'connect': return `<button class="menu-item kn-mi" role="menuitem" data-kn="connect">${IC.folder}<span class="grow">${esc(x.label)}</span></button>`
         case 'new': return `<button class="menu-item kn-mi" role="menuitem" data-kn="new">${IC.plus}<span class="grow">${esc(x.label)}</span></button>`
         case 'recall': return `<button class="menu-item kn-mi" role="menuitem" data-kn="recall">${IC.recall}<span class="grow">Intake</span><span class="kn-mi-r">mail and channels</span></button>`
@@ -1038,14 +1046,17 @@ export async function createKnowledge(ctx, hooks = {}) {
   /** The kind shown: what it means, *Fix all* where it applies, its findings — the one shown open with its fix. */
   function hlDetail(sel) {
     const k = sel.kind, x = KN_HEALTH_KINDS[k.kind]
-    const fixAll = x && x[2] && !k.ignored && k.fixAll > 1 ? `<button class="btn sm primary" id="kn-hl-fixall" data-kn="hl-fixall" data-kn-kind="${esc(k.kind)}">${esc(x[2](k.fixAll))}…</button>` : ''
+    const d = hl().data || {}, by = new Map([...(d.findings || []), ...(d.ignored || [])].map((f) => [f.key, f]))
+    const kbBtn = k.kind === 'not_in_index' && d.twin_v2 && !k.ignored
+      ? `<button class="btn sm primary" id="kn-hl-kbindex" data-kn="hl-kb-index"${st().busy.hlkbindex ? ' disabled' : ''}>${st().busy.hlkbindex ? 'Rebuilding…' : 'Rebuild index'}</button>`
+      : ''
+    const fixAll = !kbBtn && x && x[2] && !k.ignored && k.fixAll > 1 ? `<button class="btn sm primary" id="kn-hl-fixall" data-kn="hl-fixall" data-kn-kind="${esc(k.kind)}">${esc(x[2](k.fixAll))}…</button>` : ''
     const keys = k.keys.slice(0, 50)
     if (!keys.includes(sel.key)) keys.push(sel.key)
     const more = k.n > keys.length ? `<div class="set-sub">and ${nf(k.n - keys.length)} more</div>` : ''
-    const d = hl().data || {}, by = new Map([...(d.findings || []), ...(d.ignored || [])].map((f) => [f.key, f]))
     // An AI kind with one finding is headed by what the check named it.
     const title = k.by === 'ai' && k.n === 1 && by.get(k.keys[0]) ? by.get(k.keys[0]).title : x ? x[1](k.n) : k.name
-    return `<div class="kn-fdet"><div class="kn-fdet-h"><div class="row"><h3>${esc(title)}</h3>${k.by === 'ai' ? '<span class="kn-mtag ai">AI</span>' : ''}${k.ignored ? '<span class="kn-mtag">ignored</span>' : k.group === 'needs' ? '<span class="kn-mtag you">needs you</span>' : ''}${fixAll}</div><p>${esc(k.why || '')}</p></div>
+    return `<div class="kn-fdet"><div class="kn-fdet-h"><div class="row"><h3>${esc(title)}</h3>${k.by === 'ai' ? '<span class="kn-mtag ai">AI</span>' : ''}${k.ignored ? '<span class="kn-mtag">ignored</span>' : k.group === 'needs' ? '<span class="kn-mtag you">needs you</span>' : ''}${kbBtn}${fixAll}</div><p>${esc(k.why || '')}</p></div>
       <div class="kn-fdet-b">${keys.map((key, i) => (key === sel.key ? hlOpen(by.get(key), i) : hlRow(by.get(key), i))).join('')}${more}</div></div>`
   }
   /** A finding of the kind, not the one shown: a row to open it. */
@@ -1085,6 +1096,9 @@ export async function createKnowledge(ctx, hooks = {}) {
     const acts = `<button class="btn ghost sm" id="kn-hl-ask" data-kn="hl-ask" data-kn-key="${esc(f.key)}">${IC.ask} Ask about it</button>`
       + `<button class="btn ghost sm" id="kn-hl-ign" data-kn="hl-ignore" data-kn-key="${esc(f.key)}" data-kn-on="${!dt.ignored}">${dt.ignored ? 'List again' : 'Ignore'}</button>`
       + (choices.some((c) => c.choice === 'create') && dt.new_page ? `<button class="btn sm" id="kn-hl-create" data-kn="hl-create" data-name="${esc(dt.new_page.name)}" data-kn-folder="${esc(dt.new_page.folder)}">Create the page</button>` : '')
+      + (dt.new_topic ? `<button class="btn primary sm" id="kn-hl-topic-new" data-kn="hl-topic-new" data-name="${esc(dt.new_topic.term)}" data-kn-folder="${esc(dt.new_topic.folder)}">Create topic page</button>` : '')
+      + (dt.compile_topic ? `<button class="btn primary sm" id="kn-hl-compile" data-kn="hl-compile-topic" data-path="${esc(dt.compile_topic.path)}"${s.busy.hlcompile ? ' disabled' : ''}>${s.busy.hlcompile ? 'Starting…' : `Compile topic (${nf(dt.compile_topic.behind)} behind)`}</button>` : '')
+      + (dt.kb_index ? `<button class="btn primary sm" id="kn-hl-kb-index" data-kn="hl-kb-index"${s.busy.hlkbindex ? ' disabled' : ''}>${s.busy.hlkbindex ? 'Rebuilding…' : 'Rebuild index'}</button>` : '')
       + (tax ? `<button class="btn sm" id="kn-hl-tax" data-kn="open" data-path="${esc(tax)}">Open the taxonomy</button>` : '')
       + (ok ? `<button class="btn primary sm" id="kn-hl-fix" data-kn="hl-fix"${busy ? ' disabled' : ''}>${busy ? 'Fixing…' : 'Fix'}</button>` : '')
     return `<div ${card}>${head}${ai}${pick}${toLine}${diff ? `<div class="kn-fx-d">${pmOf(fx)}</div>${diff}` : ''}${reason}<div class="kn-fx-f"><span class="grow">${note}</span>${acts}</div></div>`
@@ -1146,6 +1160,28 @@ export async function createKnowledge(ctx, hooks = {}) {
     const v = vault(), dt = hl().detail, fx = (dt && dt.fix) || {}
     if (!fx.base || !fx.sha) return
     try { await fixed(await run('kn_fix', { id: v.id, key: dt.key, choice: fx.choice || '', base: fx.base, sha: fx.sha }, 'hlfix'), ['#kn-hl-fix']) } catch (err) { say(`Not fixed: ${err.message || err}`) }
+  }
+  async function compileTopicRun(path) {
+    const v = vault()
+    if (!v || !path) return
+    try {
+      const r = await run('kn_compile_topic', { id: v.id, path }, 'hlcompile')
+      await loadIngest()
+      goVault(v.id, 'ingest', r.run)
+    } catch (err) { say(`Not started: ${String(err.message || err).replace(/\.$/, '')}.`) }
+  }
+  async function rebuildKbIndex() {
+    const v = vault()
+    if (!v) return
+    try {
+      const r = await run('kn_kb_index', { id: v.id }, 'hlkbindex')
+      await loadHealth()
+      await loadTree()
+      render()
+      const n = r && Array.isArray(r.written) ? r.written.length : 0
+      done(n ? `Rebuilt index and registers (${nf(n)} ${n === 1 ? 'file' : 'files'} updated).` : 'Index and registers are already up to date.')
+      focusOn('.kn-fx.on', '.kn-fi.on')
+    } catch (err) { say(`Not rebuilt: ${String(err.message || err).replace(/\.$/, '')}.`) }
   }
   async function fixAllGo() {
     const s = st(), x = s.sheet, v = vault(), items = knFixAll(x.fixes, x.findings, x.off).items
@@ -2550,7 +2586,10 @@ export async function createKnowledge(ctx, hooks = {}) {
   function settingsVaults() {
     const d = st().data
     if (!d) { load().then(render); return '' }
-    const rows = d.vaults.map((v) => `<div class="set-row"><div class="kn-vrow"><span class="kn-gem">${IC.gem}</span><div><b>${esc(v.name)}${v.minutes && v.minutes.mode === 'auto' ? ' <span class="tag acc">★ minutes</span>' : ''}${v.available === false ? ` <span class="tag warn">${v.given === false ? 'pick its folder again' : 'folder not found'}</span>` : ''}</b><div class="set-sub kn-path-line" title="${esc(v.root)}"><code><bdi>${esc(short(v.root))}</bdi></code></div><div class="set-sub">${[v.pages != null ? many(v.pages, 'page') : '', v.git || v.in_git ? 'git' : '', v.minutes.mode === 'ask' ? 'minutes when I ask' : v.minutes.mode === 'off' ? 'no minutes' : '', esc(profName(v.profile))].filter(Boolean).join(' · ')}</div></div></div><div class="set-ctl"><button class="btn sm" data-kn="settings-open" data-id="${esc(v.id)}">Open</button></div></div>`).join('')
+    const rows = d.vaults.map((v) => {
+      const hs = v.available !== false ? vaultHealthScore(v) : null
+      return `<div class="set-row"><div class="kn-vrow"><span class="kn-gem">${IC.gem}</span><div><b>${esc(v.name)}${hs != null ? ` ${healthScorePill(hs)}` : ''}${v.minutes && v.minutes.mode === 'auto' ? ' <span class="tag acc">★ minutes</span>' : ''}${v.available === false ? ` <span class="tag warn">${v.given === false ? 'pick its folder again' : 'folder not found'}</span>` : ''}</b><div class="set-sub kn-path-line" title="${esc(v.root)}"><code><bdi>${esc(short(v.root))}</bdi></code></div><div class="set-sub">${[v.pages != null ? many(v.pages, 'page') : '', v.git || v.in_git ? 'git' : '', v.minutes.mode === 'ask' ? 'minutes when I ask' : v.minutes.mode === 'off' ? 'no minutes' : '', esc(profName(v.profile))].filter(Boolean).join(' · ')}</div></div></div><div class="set-ctl"><button class="btn sm" data-kn="settings-open" data-id="${esc(v.id)}">Open</button></div></div>`
+    }).join('')
     const add = `<div class="set-row"><div><b>Add a vault</b><div class="set-sub">Connect a folder you already have, or start a new one from Echo's twin starter.</div></div><div class="set-ctl"><button class="btn sm" data-kn="connect">Connect a folder…</button><button class="btn sm" data-kn="new">Start a new vault…</button></div></div>`
     return `<div class="set-sec"><h3>Vaults</h3><div class="set-card">${rows}${add}</div><p class="set-foot">Each vault's structure, meeting minutes and skills are in Knowledge → the vault → Settings, and its checks in the vault's Health.</p></div>`
   }
@@ -2761,6 +2800,18 @@ export async function createKnowledge(ctx, hooks = {}) {
         if (x && x.kind === 'newpage' && (st().tree || { pages: [] }).pages.some((p) => p.path.split('/').slice(0, -1).join('/') === folder)) { x.folder = folder; render() }
         return
       }
+      case 'hl-topic-new': {
+        await openNewPage(d.name)
+        const x = st().sheet
+        if (x && x.kind === 'newpage') {
+          x.folder = d.knFolder || 'topics'
+          if ((x.templates || []).includes('topic-page.md')) x.template = 'topic-page.md'
+          render()
+        }
+        return
+      }
+      case 'hl-compile-topic': return compileTopicRun(d.path)
+      case 'hl-kb-index': return rebuildKbIndex()
       case 'hl-fixall': return openFixAll(d.knKind)
       case 'hl-fixall-go': return fixAllGo()
       case 'hl-lint': return runLint()

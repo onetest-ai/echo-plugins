@@ -409,6 +409,12 @@
    "title": "On an Echo that has plugins' offered commands (ctx.expose), the plugin offers its nine index reading commands (search, info, links, backlinks, resolve, tags, where, tasks, unresolved), each marked reads, with their arguments; on an older Echo they stay its own commands",
    "priority": "medium",
    "check": "agent"
+  },
+  {
+   "id": "F-OB-75",
+   "title": "In a Compiled Twin v2 vault (twin@2, or a vault with generated INDEX.md / GUIDE.md + registers/), detectVault and runtime index healing prefer INDEX.md over a legacy stub CATALOG.md; Health checks in-scope pages against root INDEX.md and <folder>/INDEX.md links, skips structural files (INDEX.md, */INDEX.md, GUIDE.md, LOG.md, stub CATALOG.md, TAG_TAXONOMY.md, TERMS_TAXONOMY.md, registers/*.md, templates/*.md, README.md), checks required GUIDE.md properties (title, date, summary, tags), surfaces advisory topic_behind, topic_candidate, summary_too_long and missing_raw findings without collapsing the structural score, rebuilds INDEX.md, <folder>/INDEX.md, LOG.md and registers/{DECISIONS,OPEN_QUESTIONS}.md deterministically via kb_index, compiles behind topic pages via compile_topic into Ingest review, and shows cached Health score pills in the switcher and Settings",
+   "priority": "high",
+   "check": "agent"
   }
  ]
 }

@@ -787,3 +787,8 @@ button.kn-h-chg:hover .tt b { color: var(--accent-ink); }
 .kn-about-edit .grow { flex: 1; }
 /* A vault Echo changes nothing in (inside a hidden folder): the line above its tabs. */
 .kn-ro { margin: 8px 20px 0; }
+/* Vault Health score pill in the switcher and Settings → Knowledge. */
+.kn-hscore { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.4; background: var(--surface-2, rgba(127, 127, 127, .12)); color: var(--text-2); white-space: nowrap; }
+.kn-hscore.ok { background: color-mix(in srgb, var(--ok, #16a34a) 14%, transparent); color: var(--ok, #16a34a); }
+.kn-hscore.low { background: color-mix(in srgb, var(--warn, #d97706) 16%, transparent); color: var(--warn, #d97706); }
+.kn-mi .kn-hscore { margin-right: 4px; }

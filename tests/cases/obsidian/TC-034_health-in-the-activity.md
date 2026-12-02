@@ -3,7 +3,7 @@ id: TC-034
 title: Health shows the code checks' findings by group and kind with #17's score, trend and filters; a finding's fix as a diff, Fix and Fix all written only as shown, each in one commit; Ignore
 priority: high
 type: functional
-requirements: [F-OB-35, F-OB-54, F-OB-55, F-OB-56]
+requirements: [F-OB-35, F-OB-54, F-OB-55, F-OB-56, F-OB-75]
 module: obsidian
 run: agent
 platform: any
@@ -37,4 +37,5 @@ tags: [obsidian, knowledge, window, health]
 | 10 | *Tags not in the taxonomy* → *Ignore* | "Ignored: it no longer counts. Show ignored lists it."; the tab's number goes; *Show ignored (1)* lists it with *List again* |
 | 11 | `obs health '{"id":"acme-twin"}'` | The same findings and score; `score.code_only` true; `history` one point for today with its categories |
 | 12 | `git -C "$T" status --porcelain` | Nothing: Health changed only what was fixed, and committed it |
+| 12a | On a Compiled Twin v2 vault (`my-twin` from TC-038): `obs kb_index '{"id":"my-twin"}'`; `obs health '{"id":"my-twin"}'`; open the switcher and `#settings/obsidian:main` | `kb_index` deterministically writes `knowledge/INDEX.md`, `<folder>/INDEX.md`, `knowledge/LOG.md` and `knowledge/registers/{DECISIONS,OPEN_QUESTIONS}.md` (a second `kb_index` writes `[]`); `health` reports `twin_v2: true` with structural files excluded, `Index` `20/20`, and advisory `topic_behind` / `topic_candidate` / `summary_too_long` / `missing_raw` actions (*Compile topic*, *Create topic page*, *Rebuild index*); the switcher and Settings → Vaults show `Health <score>` pills |
 | 13 | The page's console | No error from the plugin |

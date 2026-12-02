@@ -1,0 +1,563 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import * as nfs from 'node:fs'
+import * as npath from 'node:path'
+import * as obs from '../../plugins/obsidian/main.js'
+import { knActionOf } from '../../plugins/obsidian/seam.js'
+import { world, read, write, PKG } from './world.mjs'
+
+const modelViewSrc = ['model.js', 'view.js']
+  .map((f) => nfs.readFileSync(npath.join(PKG, f), 'utf8'))
+  .join('\n')
+
+function loadUiBlock(names, exports) {
+  const blocks = names.map((name) => {
+    const start = modelViewSrc.indexOf(`// ── ${name}`)
+    const end = modelViewSrc.indexOf(`// end of the ${name} block`, start)
+    assert.ok(start >= 0 && end > start, `block ${name} missing`)
+    return modelViewSrc.slice(start, end)
+  })
+  return new Function(`${blocks.join('\n')}\nreturn { ${exports.join(', ')} }`)()
+}
+
+function seedTwinV2Vault(dir) {
+  nfs.mkdirSync(dir, { recursive: true })
+  // Copy starter/twin files as baseline
+  const starterRoot = npath.join(PKG, 'starter/twin')
+  const copyTree = (srcDir, relBase = '') => {
+    for (const e of nfs.readdirSync(srcDir, { withFileTypes: true })) {
+      const rel = relBase ? `${relBase}/${e.name}` : e.name
+      const target = rel === 'gitignore' ? '.gitignore' : rel
+      const fullSrc = npath.join(srcDir, e.name)
+      if (e.isDirectory()) copyTree(fullSrc, rel)
+      else {
+        const text = obs.fillStarter(nfs.readFileSync(fullSrc, 'utf8'), {
+          name: 'Synthetic Twin',
+          owner: 'Alex Rivera',
+          date: '2026-11-01',
+        })
+        write(dir, target, text)
+      }
+    }
+  }
+  copyTree(starterRoot)
+
+  // Add a 5-line legacy stub CATALOG.md alongside real INDEX.md (mirrors live migrated vaults)
+  write(
+    dir,
+    'knowledge/CATALOG.md',
+    [
+      '# Knowledge Catalog (moved)',
+      '',
+      'The single catalog was replaced by a generated two-level index so searches load only the relevant folder.',
+      '',
+      '- Start at [INDEX.md](INDEX.md).',
+      '',
+    ].join('\n')
+  )
+
+  // Add an external non-KB article series folder with a README.md without frontmatter
+  write(
+    dir,
+    'article/token-economics/README.md',
+    '# Token Economics Series\n\nDrafts outside the curated knowledge tree.\n'
+  )
+  write(
+    dir,
+    'article/token-economics/01-intro.md',
+    '# Part 1\n\nUnindexed draft article outside knowledge/ with [[Unresolved Draft Link]].\n'
+  )
+
+  // Add TAG_TAXONOMY with domain tags used in tests
+  write(
+    dir,
+    'knowledge/TAG_TAXONOMY.md',
+    [
+      '# Tag Taxonomy',
+      '',
+      '## Complete Allowed List',
+      '',
+      '```',
+      'meeting, topic, client, person, profile, reference, activity, media,',
+      'finops, gateway, architecture, delivery, roadmap',
+      '```',
+      '',
+    ].join('\n')
+  )
+
+  // Add TERMS_TAXONOMY with canonical terms and variants
+  write(
+    dir,
+    'knowledge/TERMS_TAXONOMY.md',
+    [
+      '# Terms Taxonomy',
+      '',
+      '## Canonical Terms',
+      '',
+      '| Canonical term | Type | What it is | Common transcript / OCR variants |',
+      '|---|---|---|---|',
+      '| LiteLLM | Tool / platform | LLM routing and spend gateway | `litellm`, `LightLLM`, `Light LLM` |',
+      '| OrbitMesh | Platform | Internal service mesh recurring across notes | `Orbit Mesh`, `orbit-mesh` |',
+      '',
+    ].join('\n')
+  )
+
+  // Raw source files on disk for 5 notes (optional `raw` and `duration` on 5 of 6 notes -> >80% of folder!)
+  const noteDefs = [
+    ['2026-11-05-kickoff.md', '2026-11-05', 'Kickoff alignment', 'Aligned on OrbitMesh rollout milestones and gateway budgets.', ['meeting', 'architecture'], true],
+    ['2026-11-08-gateway.md', '2026-11-08', 'Gateway sizing', 'Reviewed OrbitMesh throughput limits and LiteLLM routing.', ['meeting', 'gateway'], true],
+    ['2026-11-12-finops.md', '2026-11-12', 'FinOps baseline', 'Set OrbitMesh team budgets and FinOps unit cost baseline.', ['meeting', 'finops'], true],
+    ['2026-11-15-delivery.md', '2026-11-15', 'Delivery checkpoint', 'Checked OrbitMesh service mesh cutover and sprint velocity.', ['meeting', 'delivery'], true],
+    ['2026-11-18-roadmap.md', '2026-11-18', 'Q4 roadmap sync', 'Confirmed OrbitMesh Q4 milestones without raw recording.', ['meeting', 'roadmap'], false],
+  ]
+
+  for (const [file, date, title, summary, tags, withOptional] of noteDefs) {
+    const rawPath = `raw_inbox/teams/${date}.vtt`
+    if (withOptional) {
+      write(dir, rawPath, 'WEBVTT\n\n00:00.000 --> 00:02.000\nSynthetic transcript line.\n')
+    }
+    const fm = [
+      '---',
+      `title: "${title}"`,
+      `date: ${date}`,
+      `tags: [${tags.join(', ')}]`,
+      ...(withOptional ? [`duration: 30m`, `raw: [${rawPath}]`] : []),
+      `summary: "${summary}"`,
+      '---',
+      '',
+      `# ${title}`,
+      '',
+      `${summary} See [Digital profile](../profile/DIGITAL_PROFILE.md).`,
+      '',
+      '## Decisions',
+      '',
+      `- Adopt ${title} baseline for OrbitMesh.`,
+      '',
+      '## Open Questions',
+      '',
+      `- How should ${title} scale in region B?`,
+      '',
+    ].join('\n')
+    write(dir, `knowledge/notes/${file}`, fm)
+  }
+
+  // Topic page covering finops + LiteLLM, up to date as of 2026-11-20
+  write(
+    dir,
+    'knowledge/topics/finops.md',
+    [
+      '---',
+      'title: "FinOps & Cost Control"',
+      'date: 2026-11-20',
+      'as_of: 2026-11-20',
+      'covers: [finops, LiteLLM]',
+      'tags: [topic, finops, gateway]',
+      'hub: true',
+      'summary: "Compiled position on FinOps unit economics and LiteLLM budget controls."',
+      '---',
+      '',
+      '# FinOps & Cost Control',
+      '',
+      '## Current definition',
+      '',
+      'Unit-cost governance across [FinOps baseline](../notes/2026-11-12-finops.md) and [Gateway sizing](../notes/2026-11-08-gateway.md).',
+      '',
+      '## Position',
+      '',
+      'Track cost per accepted change.',
+      '',
+      '## How it changed',
+      '',
+      '- 2026-11-12: Established baseline in [FinOps baseline](../notes/2026-11-12-finops.md).',
+      '',
+      '## Decisions',
+      '',
+      '- Restated topic decision that must not duplicate in registers.',
+      '',
+      '## Open questions',
+      '',
+      '- Restated topic question that must not duplicate in registers.',
+      '',
+      '## Sources',
+      '',
+      '- [2026-11-12 FinOps baseline](../notes/2026-11-12-finops.md)',
+      '- [2026-11-08 Gateway sizing](../notes/2026-11-08-gateway.md)',
+      '',
+    ].join('\n')
+  )
+
+  // Write initial matching folder INDEX.md files so all seeded pages are indexed
+  write(
+    dir,
+    'knowledge/notes/INDEX.md',
+    [
+      '<!-- Generated by kb index — do not edit by hand. -->',
+      '# notes/',
+      '',
+      '5 files. Back to the [root index](../INDEX.md).',
+      '',
+      '## 2026-11',
+      '',
+      ...noteDefs
+        .slice()
+        .reverse()
+        .map(([file, date, title, summary, tags]) => `- ${date} [${title}](${file}) — ${summary} \`${tags.slice(1).join(', ')}\``),
+      '',
+    ].join('\n')
+  )
+  write(
+    dir,
+    'knowledge/topics/INDEX.md',
+    [
+      '<!-- Generated by kb index — do not edit by hand. -->',
+      '# topics/',
+      '',
+      '1 files. Back to the [root index](../INDEX.md).',
+      '',
+      '## Files',
+      '',
+      '- 2026-11-20 [FinOps & Cost Control](finops.md) — Compiled position on FinOps unit economics and LiteLLM budget controls. `finops, gateway`',
+      '',
+    ].join('\n')
+  )
+}
+
+test('main.js has zero import statements and exports Twin v2 index & health functions', () => {
+  const mainSrc = nfs.readFileSync(npath.join(PKG, 'main.js'), 'utf8')
+  const importLines = mainSrc
+    .split('\n')
+    .filter((l) => /^\s*import\b/.test(l))
+  assert.deepEqual(importLines, [], 'plugins/obsidian/main.js must contain zero import statements')
+
+  for (const fn of ['isTwinV2', 'kbIndexVault', 'extractRegisters', 'topicBehind', 'topicCandidates', 'indexListedPaths']) {
+    assert.equal(typeof obs[fn], 'function', `expected named export ${fn} on plugins/obsidian/main.js`)
+  }
+})
+
+test('already-connected twin@2 vault with stub CATALOG.md heals at runtime and scores >= 90 both unconfirmed and confirmed', async () => {
+  const w = world()
+  const dir = npath.join(w.base, 'existing-twin')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  // Connect the folder via `add`
+  const added = await w.ctx.run('add', { root, name: 'Existing Twin', anyway: true })
+
+  // detectVault itself must prefer knowledge/INDEX.md over the 5-line stub knowledge/CATALOG.md
+  let vaults = JSON.parse(w.ctx.files['vaults.json'])
+  let rec = vaults.find((x) => x.id === added.id)
+  assert.equal(rec.detected.index, 'knowledge/INDEX.md')
+
+  // Simulate an ALREADY-connected vault from an earlier version where vaults.json had saved
+  // detected.index = 'knowledge/CATALOG.md', template = null, AND structure = null (unconfirmed!)
+  vaults = vaults.map((x) =>
+    x.id === added.id
+      ? {
+          ...x,
+          template: null,
+          structure: null,
+          detected: { ...x.detected, index: 'knowledge/CATALOG.md' },
+        }
+      : x
+  )
+  w.ctx.files['vaults.json'] = JSON.stringify(vaults, null, 2)
+  delete w.ctx.files[`vaults/${added.id}/index.json`]
+  delete w.ctx.files[`vaults/${added.id}/health.json`]
+
+  const wReloaded = w
+  const reloadedVault = JSON.parse(wReloaded.ctx.files['vaults.json']).find((x) => x.id === added.id)
+  assert.equal(obs.isTwinV2(reloadedVault, null, {
+    read: (rel) => { try { return nfs.readFileSync(npath.join(root, rel), 'utf8') } catch { return null } },
+    isFile: (rel) => { try { return nfs.statSync(npath.join(root, rel)).isFile() } catch { return false } },
+    isDir: (rel) => { try { return nfs.statSync(npath.join(root, rel)).isDirectory() } catch { return false } },
+  }), true)
+
+  // 1. Unconfirmed (`structure: null`) health check: heals to INDEX.md, excludes article/ & structural files, Index = 20/20, score >= 90
+  const hUnconfirmed = await wReloaded.ctx.run('health', { id: added.id })
+  const indexCatUnconfirmed = hUnconfirmed.score.categories.find(([name]) => name === 'Index')
+  assert.deepEqual(indexCatUnconfirmed, ['Index', 20, 20], `expected Index 20/20 unconfirmed, got ${JSON.stringify(hUnconfirmed)}`)
+  assert.equal(
+    hUnconfirmed.findings.filter((f) => ['not_in_index', 'no_props', 'usual_prop'].includes(f.kind)).length,
+    0,
+    `unexpected structural/index/prop findings when unconfirmed: ${JSON.stringify(hUnconfirmed.findings)}`
+  )
+  assert.ok(hUnconfirmed.score.total >= 90, `expected unconfirmed score >= 90, got ${hUnconfirmed.score.total}`)
+
+  // 2. Confirmed (`structure: 'confirmed'`) health check: still heals to knowledge/INDEX.md without re-adding!
+  await wReloaded.ctx.run('confirm_structure', { id: added.id })
+  const knAfter = await wReloaded.ctx.run('kn', { id: added.id })
+  const vShown = knAfter.vaults.find((x) => x.id === added.id)
+  assert.equal(vShown.paths.index, 'knowledge/INDEX.md', 'runtime paths.index heals stub CATALOG.md to knowledge/INDEX.md')
+
+  const hConfirmed = await wReloaded.ctx.run('health', { id: added.id })
+  const indexCatConfirmed = hConfirmed.score.categories.find(([name]) => name === 'Index')
+  assert.deepEqual(indexCatConfirmed, ['Index', 20, 20])
+  assert.equal(
+    hConfirmed.findings.filter((f) => ['not_in_index', 'no_props', 'usual_prop'].includes(f.kind)).length,
+    0,
+    `unexpected structural/index/prop findings when confirmed: ${JSON.stringify(hConfirmed.findings)}`
+  )
+  assert.ok(hConfirmed.score.total >= 90, `expected confirmed score >= 90, got ${hConfirmed.score.total}`)
+
+  // `kn` now includes cached `health_score` on the vault record for Switcher & Settings pills
+  const knWithScore = await wReloaded.ctx.run('kn', { id: added.id })
+  assert.equal(knWithScore.vaults.find((x) => x.id === added.id).health_score, hConfirmed.score.total)
+})
+
+test('kbIndexVault and kb_index deterministically generate INDEX.md, folder INDEX.md, LOG.md, DECISIONS.md, and OPEN_QUESTIONS.md', async () => {
+  const w = world({ git: true })
+  const dir = npath.join(w.base, 'kb-index-vault')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  const added = await w.ctx.run('add', { root, name: 'KB Index Vault', anyway: true })
+
+  // Write a new December note NOT yet in notes/INDEX.md, with Decisions & Open Questions (including resolved items)
+  write(
+    root,
+    'knowledge/notes/2026-12-02-architecture-review.md',
+    [
+      '---',
+      'title: "Architecture Review"',
+      'date: 2026-12-02',
+      'tags: [meeting, architecture, gateway]',
+      'participants: "Alex Rivera, Sam Chen"',
+      'summary: "Decided on gateway token caps and raised multi-region failover question."',
+      '---',
+      '',
+      '# Architecture Review',
+      '',
+      'Reviewed [FinOps & Cost Control](../topics/finops.md).',
+      '',
+      '## Key Decisions',
+      '',
+      '- Enforce per-project daily token budgets at the gateway.',
+      '',
+      '## Open Questions',
+      '',
+      '- Should regional failover share one quota bucket?',
+      '- ~~Old struck-through question that was answered~~',
+      '- [x] Checked off question already settled',
+      '',
+    ].join('\n')
+  )
+
+  // Before kb_index, the new note is reported as not_in_index
+  const hBefore = await w.ctx.run('health', { id: added.id })
+  assert.deepEqual(
+    hBefore.findings.filter((f) => f.kind === 'not_in_index').map((f) => f.pages[0][0]),
+    ['notes/2026-12-02-architecture-review.md']
+  )
+
+  // Run kb_index command with an optional logEntry
+  const res = await w.ctx.run('kb_index', {
+    id: added.id,
+    logEntry: '2026-12-02 · indexed · knowledge/notes/2026-12-02-architecture-review.md',
+  })
+  assert.ok(res.written.includes('knowledge/INDEX.md'))
+  assert.ok(res.written.includes('knowledge/notes/INDEX.md'))
+  assert.ok(res.written.includes('knowledge/registers/DECISIONS.md'))
+  assert.ok(res.written.includes('knowledge/registers/OPEN_QUESTIONS.md'))
+
+  // Check root INDEX.md format
+  const rootIdx = read(root, 'knowledge/INDEX.md')
+  assert.match(rootIdx, /^<!-- Generated by kb index — do not edit by hand\. -->\n# Knowledge Index/)
+  assert.match(rootIdx, /## Folders/)
+  assert.match(rootIdx, /- \[notes\/\]\(notes\/INDEX\.md\) — 6/)
+  assert.match(rootIdx, /## Start here/)
+  assert.match(rootIdx, /\[FinOps & Cost Control\]\(topics\/finops\.md\)/)
+  assert.match(rootIdx, /## Reference files/)
+  assert.match(rootIdx, /## Recent/)
+  assert.match(rootIdx, /- 2026-12-02 \[Architecture Review\]\(notes\/2026-12-02-architecture-review\.md\)/)
+
+  // Check notes/INDEX.md grouped by ## YYYY-MM newest-first with domain tags
+  const notesIdx = read(root, 'knowledge/notes/INDEX.md')
+  assert.match(notesIdx, /^<!-- Generated by kb index — do not edit by hand\. -->\n# notes\//)
+  const decPos = notesIdx.indexOf('## 2026-12')
+  const novPos = notesIdx.indexOf('## 2026-11')
+  assert.ok(decPos > 0 && novPos > decPos, 'notes/INDEX.md groups months newest-first')
+  assert.match(
+    notesIdx,
+    /- 2026-12-02 \[Architecture Review\]\(2026-12-02-architecture-review\.md\) — Decided on gateway token caps and raised multi-region failover question\. `architecture, gateway`/
+  )
+
+  // Check registers/DECISIONS.md & OPEN_QUESTIONS.md
+  const decisionsMd = read(root, 'knowledge/registers/DECISIONS.md')
+  assert.match(decisionsMd, /Enforce per-project daily token budgets at the gateway\./)
+  assert.match(decisionsMd, /\[Architecture Review\]\(\.\.\/notes\/2026-12-02-architecture-review\.md\)/)
+  assert.doesNotMatch(decisionsMd, /Restated topic decision/, 'topic pages with covers: are skipped in registers')
+
+  const questionsMd = read(root, 'knowledge/registers/OPEN_QUESTIONS.md')
+  assert.match(questionsMd, /Should regional failover share one quota bucket\?/)
+  assert.doesNotMatch(questionsMd, /Old struck-through question/, 'struck-through items skipped')
+  assert.doesNotMatch(questionsMd, /Checked off question/, 'checked [x] items skipped')
+  assert.doesNotMatch(questionsMd, /Restated topic question/, 'topic pages skipped in registers')
+
+  // Check LOG.md contains logEntry
+  const logMd = read(root, 'knowledge/LOG.md')
+  assert.match(logMd, /2026-12-02-architecture-review\.md/)
+
+  // Running kb_index a second time with no changes is deterministic (0 files rewritten)
+  const resIdempotent = await w.ctx.run('kb_index', { id: added.id })
+  assert.deepEqual(resIdempotent.written, [])
+
+  // Health now reports 0 not_in_index and Index = 20/20
+  const hAfter = await w.ctx.run('health', { id: added.id })
+  assert.deepEqual(hAfter.findings.filter((f) => f.kind === 'not_in_index'), [])
+  assert.deepEqual(hAfter.score.categories.find(([name]) => name === 'Index'), ['Index', 20, 20])
+})
+
+test('Compiled Twin Health findings: topic_behind (including TERMS_TAXONOMY variants & updated), topic_candidate, summary_too_long, missing_raw', async () => {
+  const w = world()
+  const dir = npath.join(w.base, 'twin-findings')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  const added = await w.ctx.run('add', { root, name: 'Twin Findings', anyway: true })
+
+  // Add a newer note matching FinOps topic via TERMS_TAXONOMY variant `LightLLM`, plus a >220 char summary and a missing raw .vtt
+  const longSummary = 'This summary deliberately exceeds two hundred and twenty characters so Health surfaces a gentle advisory summary_too_long warning in Tidy without penalising the vault Properties category score or treating the property as absent from frontmatter.'
+  assert.ok(longSummary.length > 220)
+
+  write(
+    root,
+    'knowledge/notes/2026-12-02-spend-sync.md',
+    [
+      '---',
+      'title: "LightLLM Spend Sync"',
+      'date: 2026-12-02',
+      'tags: [meeting, gateway]',
+      'raw: [raw_inbox/teams/2026-12-02-missing.vtt]',
+      `summary: "${longSummary}"`,
+      '---',
+      '',
+      '# LightLLM Spend Sync',
+      '',
+      'Reviewed gateway spend and OrbitMesh allocation with [Digital profile](../profile/DIGITAL_PROFILE.md).',
+      '',
+    ].join('\n')
+  )
+  await w.ctx.run('kb_index', { id: added.id })
+
+  const h = await w.ctx.run('health', { id: added.id })
+  const byKind = (k) => h.findings.filter((f) => f.kind === k)
+
+  // 1. topic_behind on topics/finops.md (matched `LightLLM` -> `LiteLLM` in covers!)
+  assert.equal(byKind('topic_behind').length, 1, `expected 1 topic_behind, got ${JSON.stringify(h.findings)}`)
+  assert.equal(byKind('topic_behind')[0].pages[0][0], 'topics/finops.md')
+  assert.match(byKind('topic_behind')[0].title, /FinOps & Cost Control.*behind/i)
+
+  // 2. topic_candidate on `OrbitMesh` (appears across >= 5 in-scope notes, no topics/*.md page)
+  assert.ok(
+    byKind('topic_candidate').some((f) => /OrbitMesh/.test(f.title)),
+    `expected OrbitMesh topic_candidate in ${JSON.stringify(byKind('topic_candidate'))}`
+  )
+
+  // 3. summary_too_long on notes/2026-12-02-spend-sync.md, advisory ('tidy'), Properties stays 15/15!
+  assert.equal(byKind('summary_too_long').length, 1)
+  assert.equal(byKind('summary_too_long')[0].group, 'tidy')
+  assert.equal(byKind('summary_too_long')[0].pages[0][0], 'notes/2026-12-02-spend-sync.md')
+  assert.deepEqual(h.score.categories.find(([name]) => name === 'Properties'), ['Properties', 15, 15])
+
+  // 4. missing_raw on notes/2026-12-02-spend-sync.md
+  assert.equal(byKind('missing_raw').length, 1)
+  assert.equal(byKind('missing_raw')[0].pages[0][0], 'notes/2026-12-02-spend-sync.md')
+  assert.match(byKind('missing_raw')[0].title, /2026-12-02-missing\.vtt/)
+
+  // Structural score stays >= 90 despite advisory behind/candidate/summary warnings!
+  assert.ok(h.score.total >= 90, `expected score >= 90, got ${h.score.total}`)
+
+  // Once topics/finops.md cites the newer note and bumps as_of, topic_behind clears!
+  const updatedTopic = read(root, 'knowledge/topics/finops.md')
+    .replace('as_of: 2026-11-20', 'as_of: 2026-12-02')
+    .concat('\n- [2026-12-02 LightLLM Spend Sync](../notes/2026-12-02-spend-sync.md)\n')
+  write(root, 'knowledge/topics/finops.md', updatedTopic)
+  w.ctx.files[`vaults/${added.id}/index.json`] = '' // force fresh scan if within 2s cache window
+  await w.ctx.run('reread', { id: added.id })
+  const hCleared = await w.ctx.run('health', { id: added.id })
+  assert.deepEqual(hCleared.findings.filter((f) => f.kind === 'topic_behind'), [])
+})
+
+test('compile_topic runs Claude in copy mode with topic-compiler.md and produces reviewable changes; seam & model wire UI', async () => {
+  let seenPrompt = ''
+  const w = world({
+    claude: async (opts, run) => {
+      seenPrompt = opts.prompt
+      if (opts.mode === 'copy') {
+        const cur = run.read('knowledge/topics/finops.md')
+        run.write(
+          'knowledge/topics/finops.md',
+          cur
+            .replace('as_of: 2026-11-20', 'as_of: 2026-12-02')
+            .concat('\n- [2026-12-02 FinOps Q4 Sync](../notes/2026-12-02-finops-q4.md)\n')
+        )
+        return { answer: 'Updated FinOps & Cost Control with Q4 sync.', model: 'claude-sonnet-4-6' }
+      }
+      return { answer: '{}' }
+    },
+  })
+  const dir = npath.join(w.base, 'compile-topic-vault')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  const added = await w.ctx.run('add', { root, name: 'Compile Vault', anyway: true })
+  write(
+    root,
+    'knowledge/notes/2026-12-02-finops-q4.md',
+    [
+      '---',
+      'title: "FinOps Q4 Sync"',
+      'date: 2026-12-02',
+      'tags: [meeting, finops]',
+      'summary: "Locked Q4 FinOps chargeback rules."',
+      '---',
+      '',
+      '# FinOps Q4 Sync',
+      '',
+      'Locked Q4 FinOps chargeback rules with [FinOps & Cost Control](../topics/finops.md).',
+      '',
+    ].join('\n')
+  )
+  await w.ctx.run('kb_index', { id: added.id })
+
+  const out = await w.ctx.run('compile_topic', { id: added.id, path: 'topics/finops.md', wait: true })
+  assert.equal(out.state, 'review')
+  assert.equal(out.changes, 1)
+  assert.match(seenPrompt, /topic-compiler|Topic Compiler/i)
+  assert.match(seenPrompt, /knowledge\/topics\/finops\.md/)
+  assert.match(seenPrompt, /knowledge\/notes\/2026-12-02-finops-q4\.md/)
+
+  // Approve and apply the compiled topic update via Ingest review
+  await w.ctx.run('change', { id: added.id, run: out.run, rest: true })
+  const applied = await w.ctx.run('ingest_apply', { id: added.id, run: out.run })
+  assert.deepEqual(applied.written, ['knowledge/topics/finops.md'])
+
+  const hAfter = await w.ctx.run('health', { id: added.id })
+  assert.deepEqual(hAfter.findings.filter((f) => f.kind === 'topic_behind'), [])
+
+  // Seam & UI model checks
+  assert.deepEqual(knActionOf('kn_kb_index', { id: 'v1' }), { command: 'kb_index', args: { id: 'v1' } })
+  assert.deepEqual(knActionOf('kn_compile_topic', { id: 'v1', path: 'topics/finops.md' }), {
+    command: 'compile_topic',
+    args: { id: 'v1', path: 'topics/finops.md' },
+  })
+
+  const { KN_HEALTH_KINDS, knHealthList } = loadUiBlock(['kn-health'], ['KN_HEALTH_KINDS', 'knHealthList'])
+  for (const kind of ['topic_behind', 'topic_candidate', 'summary_too_long', 'missing_raw']) {
+    assert.ok(KN_HEALTH_KINDS[kind], `KN_HEALTH_KINDS missing ${kind}`)
+  }
+  const hl = knHealthList(hAfter.findings)
+  assert.ok(hl.groups.some((g) => g.kinds.some((k) => k.kind === 'topic_candidate')))
+
+  const { knSwitcherEntries } = loadUiBlock(['kn-switcher'], ['knSwitcherEntries'])
+  const entries = knSwitcherEntries(
+    [{ id: 'v1', name: 'My Twin', pages: 42, health_score: 96, minutes: { mode: 'auto' } }],
+    false,
+    []
+  )
+  assert.equal(entries[1].healthScore, 96)
+})

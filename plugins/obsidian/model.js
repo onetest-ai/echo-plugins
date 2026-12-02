@@ -56,7 +56,7 @@ function knTabLabel(label, needs) {
 // ── kn-switcher: what the header's switcher lists ──
 function knSwitcherEntries(vaults, recallOn, pluginTabs) {
   const out = [{ kind: 'head', label: 'Your vaults' }]
-  for (const v of vaults) out.push({ kind: 'vault', id: v.id, name: v.name, pages: v.pages, star: !!(v.minutes && v.minutes.mode === 'auto'), available: v.available !== false })
+  for (const v of vaults) out.push({ kind: 'vault', id: v.id, name: v.name, pages: v.pages, healthScore: typeof v.health_score === 'number' ? v.health_score : null, star: !!(v.minutes && v.minutes.mode === 'auto'), available: v.available !== false })
   out.push({ kind: 'connect', label: 'Connect a folder…' }, { kind: 'new', label: 'Start a new vault…' })
   if (recallOn) out.push({ kind: 'sep' }, { kind: 'head', label: 'Echo' }, { kind: 'recall', label: 'Intake' })
   if (pluginTabs.length) {
@@ -433,12 +433,16 @@ const knS = (n, one, many) => (n === 1 ? one : many)
 const KN_HEALTH_KINDS = {
   not_in_index: ['Not in the index', (n) => `${n} ${knS(n, 'page isn\'t', 'pages aren\'t')} in the index`, (n) => `Add ${n} ${knS(n, 'row', 'rows')} to the index`],
   broken: ['Broken links', (n) => `${n} ${knS(n, 'link leads', 'links lead')} to no page`, (n) => `Fix ${n} broken ${knS(n, 'link', 'links')}`],
+  topic_behind: ['Topics behind newer notes', (n) => `${n} ${knS(n, 'topic page is', 'topic pages are')} behind newer notes`],
+  missing_raw: ['Missing raw sources', (n) => `${n} ${knS(n, 'page names', 'pages name')} a missing raw source`],
   isolated: ['Pages with no links', (n) => `${n} ${knS(n, 'page has', 'pages have')} no links`],
   no_props: ['Without properties', (n) => `${n} ${knS(n, 'page has', 'pages have')} no properties`, (n) => `Add properties to ${n} ${knS(n, 'page', 'pages')}`],
   unknown_tag: ['Tags not in the taxonomy', (n) => `${n} ${knS(n, 'tag isn\'t', 'tags aren\'t')} in the taxonomy`],
   meeting_tag_missing: ['The meeting tag', () => 'The taxonomy doesn\'t allow the meeting tag'],
   dead_row: ['Index rows to missing pages', (n) => `${n} index ${knS(n, 'row leads', 'rows lead')} to no page`, (n) => `Fix ${n} index ${knS(n, 'row', 'rows')}`],
   usual_prop: ['Missing a usual property', (n) => `${n} usual ${knS(n, 'property is', 'properties are')} missing`],
+  summary_too_long: ['Long summaries', (n) => `${n} ${knS(n, 'summary exceeds', 'summaries exceed')} 220 characters`],
+  topic_candidate: ['Recurring terms without a topic', (n) => `${n} recurring ${knS(n, 'term has', 'terms have')} no topic page`],
   duplicate_title: ['Pages that share a title', (n) => `${n} ${knS(n, 'title is', 'titles are')} on more than one page`],
   oversized_index: ['An oversized index', () => 'The index is too big to read first'],
   // The AI checks' (K16-05): never a Fix all — an AI fix is made one by one.

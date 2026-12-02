@@ -3826,6 +3826,12 @@ function twinPageMeta(p) {
     : Array.isArray(p.sections)
       ? p.sections.map((s) => (Array.isArray(s) ? String(s[1] || '') : String(s || '')))
       : []
+  const hubProp = fmGet(props, 'hub')
+  const hub = typeof p.hub === 'boolean'
+    ? p.hub
+    : hubProp
+      ? ['true', 'yes', '1'].includes(asciiLower(rsTrim(propText(hubProp))))
+      : false
   return {
     path: p.path,
     title: p.title || p.path.split('/').pop().replace(/\.md$/i, ''),
@@ -3834,6 +3840,7 @@ function twinPageMeta(p) {
     as_of,
     summary: getStr('summary'),
     covers: getList('covers'),
+    hub,
     tags: Array.isArray(p.tags) ? p.tags : getList('tags'),
     headings,
     links: Array.isArray(p.links) ? p.links : [],
@@ -3921,25 +3928,33 @@ export function topicCandidates(pages, termsText = '', opts = {}) {
   const metas = (pages || []).map(twinPageMeta)
   const { syn, canonicals } = parseTermsTaxonomy(termsText)
   if (!canonicals.length) return []
-  const titlesJoined = metas.map((m) => m.title.toLowerCase()).join(' | ')
+  const normTerm = (s) => rsTrim(String(s || '')).replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').toLowerCase()
   const coveredCanonicals = new Set()
+  const topicHubTitles = []
   for (const m of metas) {
+    const isTopicOrHub = m.covers.length > 0 || m.hub || m.path.startsWith('topics/') || m.path.includes('/topics/')
     for (const c of m.covers) {
-      const lc = c.toLowerCase()
-      coveredCanonicals.add(lc)
-      const can = syn.get(lc)
-      if (can) coveredCanonicals.add(can.toLowerCase())
+      coveredCanonicals.add(normTerm(c))
+      const can = syn.get(c.toLowerCase())
+      if (can) coveredCanonicals.add(normTerm(can))
     }
-    if (m.path.startsWith('topics/') || m.path.includes('/topics/')) {
-      const stem = m.path.split('/').pop().replace(/\.md$/i, '').replace(/[-_]+/g, ' ').toLowerCase()
-      coveredCanonicals.add(stem)
+    if (isTopicOrHub) {
+      const stem = normTerm(m.path.split('/').pop().replace(/\.md$/i, ''))
+      if (stem) {
+        coveredCanonicals.add(stem)
+        const stemCan = syn.get(stem)
+        if (stemCan) coveredCanonicals.add(normTerm(stemCan))
+      }
+      if (m.title) topicHubTitles.push(m.title)
     }
   }
   const out = []
   for (const canonical of canonicals.slice().sort(cmpStr)) {
-    const lc = canonical.toLowerCase()
-    if (titlesJoined.includes(lc) || coveredCanonicals.has(lc)) continue
+    const lc = normTerm(canonical)
+    if (coveredCanonicals.has(lc)) continue
     const flex = canonical.split(/[-\s]+/).filter(Boolean).map(kbEscapeRe).join('[-\\s]+')
+    const wholeWordRe = new RegExp(`(?<![\\p{L}\\p{N}_])${flex}(?![\\p{L}\\p{N}_])`, 'iu')
+    if (topicHubTitles.some((t) => wholeWordRe.test(t))) continue
     const re = new RegExp(`(?<![\\p{L}\\p{N}_])${flex}`, 'iu')
     const extraSet = bodyMatches ? bodyMatches.get(canonical) : null
     const matched = []
@@ -3956,62 +3971,80 @@ export function topicCandidates(pages, termsText = '', opts = {}) {
   return out.sort((a, b) => b.count - a.count || cmpStr(a.term, b.term))
 }
 
+function extractPageRegisterItems(rawPage) {
+  const itemRe = /^(?:[-*]|\d+[.)])\s+(.*\S)\s*$/
+  const text = typeof rawPage.text === 'string' ? rawPage.text : ''
+  if (!text) return { decisions: [], questions: [] }
+  const sp = rawPage.sections || rawPage.outline
+    ? rawPage
+    : scanPage(rawPage.path, text, 0, 0, { full: true })
+  const meta = twinPageMeta({ ...sp, path: rawPage.path, props: sp.props || rawPage.props || [] })
+  if (meta.covers.length) return { decisions: [], questions: [] }
+  const sections = sp.sections || sp.outline || []
+  if (!sections.length) return { decisions: [], questions: [] }
+  const lines = text.split('\n').map((l) => l.replace(/\r$/, ''))
+  const partProp = fmGet(sp.props || rawPage.props || [], 'participants')
+  const participants = partProp ? oneLine(propText(partProp)) : ''
+  const cleanTitle = oneLine(meta.title)
+  const scanKind = (kind) => {
+    const heads = kind === 'decisions' ? ['decisions', 'key decisions'] : ['open questions']
+    const items = []
+    for (let i = 0; i < sections.length; i++) {
+      const [lvl, heading, lineNo] = sections[i]
+      const hLower = rsTrim(String(heading || '')).toLowerCase()
+      if (lvl !== 2 || !heads.some((h) => hLower.startsWith(h))) continue
+      let end = lines.length
+      for (let j = i + 1; j < sections.length; j++) {
+        if (sections[j][0] <= 2) { end = sections[j][2] - 1; break }
+      }
+      let fence = false
+      for (let n = lineNo; n < end && n < lines.length; n++) {
+        const t = rsTrimStart(lines[n])
+        if (t.startsWith('```') || t.startsWith('~~~')) { fence = !fence; continue }
+        if (fence) continue
+        const m = itemRe.exec(lines[n])
+        if (!m) continue
+        let itemText = oneLine(m[1])
+        if (kind === 'questions') {
+          if (/^~~.*~~$/.test(itemText) || /^\[[xX]\]\s+/.test(itemText)) continue
+          if (/^\[\s\]\s+/.test(itemText)) itemText = rsTrim(itemText.slice(4))
+        }
+        if (!itemText) continue
+        items.push({
+          kind,
+          date: meta.date,
+          path: rawPage.path,
+          title: cleanTitle,
+          participants,
+          tags: meta.tags,
+          text: itemText,
+          line: n + 1,
+        })
+      }
+    }
+    return items
+  }
+  return { decisions: scanKind('decisions'), questions: scanKind('questions') }
+}
+
 /** Extract top-level `- ` / `* ` / `1. ` items from `## Decisions` / `## Key Decisions*` and `## Open Questions`
  *  across non-topic pages, and format `DECISIONS.md` and `OPEN_QUESTIONS.md`. */
 export function extractRegisters(pages) {
-  const itemRe = /^(?:[-*]|\d+[.)])\s+(.*\S)\s*$/
-  const collect = (kind) => {
-    const heads = kind === 'decisions' ? ['decisions', 'key decisions'] : ['open questions']
-    const items = []
-    for (const rawPage of pages || []) {
-      const text = typeof rawPage.text === 'string' ? rawPage.text : ''
-      const sp = rawPage.sections || rawPage.outline
-        ? rawPage
-        : scanPage(rawPage.path, text, 0, 0, { full: true })
-      const meta = twinPageMeta({ ...sp, path: rawPage.path, props: sp.props || rawPage.props || [] })
-      if (meta.covers.length) continue
-      const sections = sp.sections || sp.outline || []
-      if (!sections.length || !text) continue
-      const lines = text.split('\n').map((l) => l.replace(/\r$/, ''))
-      const partProp = fmGet(sp.props || rawPage.props || [], 'participants')
-      const participants = partProp ? rsTrim(propText(partProp)) : ''
-      for (let i = 0; i < sections.length; i++) {
-        const [lvl, heading, lineNo] = sections[i]
-        const hLower = rsTrim(String(heading || '')).toLowerCase()
-        if (lvl !== 2 || !heads.some((h) => hLower.startsWith(h))) continue
-        let end = lines.length
-        for (let j = i + 1; j < sections.length; j++) {
-          if (sections[j][0] <= 2) { end = sections[j][2] - 1; break }
-        }
-        let fence = false
-        for (let n = lineNo; n < end && n < lines.length; n++) {
-          const t = rsTrimStart(lines[n])
-          if (t.startsWith('```') || t.startsWith('~~~')) { fence = !fence; continue }
-          if (fence) continue
-          const m = itemRe.exec(lines[n])
-          if (!m) continue
-          let itemText = rsTrim(m[1])
-          if (kind === 'questions') {
-            if (/^~~.*~~$/.test(itemText) || /^\[[xX]\]\s+/.test(itemText)) continue
-            if (/^\[\s\]\s+/.test(itemText)) itemText = rsTrim(itemText.slice(4))
-          }
-          if (!itemText) continue
-          items.push({
-            kind,
-            date: meta.date,
-            path: rawPage.path,
-            title: meta.title,
-            participants,
-            tags: meta.tags,
-            text: itemText,
-            line: n + 1,
-          })
-        }
-      }
+  const decisions = []
+  const questions = []
+  for (const rawPage of pages || []) {
+    if (Array.isArray(rawPage.preDecisions) && Array.isArray(rawPage.preQuestions)) {
+      decisions.push(...rawPage.preDecisions)
+      questions.push(...rawPage.preQuestions)
+    } else {
+      const got = extractPageRegisterItems(rawPage)
+      decisions.push(...got.decisions)
+      questions.push(...got.questions)
     }
-    items.sort((a, b) => cmpStr(b.date || '', a.date || '') || cmpStr(b.path, a.path) || a.line - b.line)
-    return items
   }
+  const sortReg = (a, b) => cmpStr(b.date || '', a.date || '') || cmpStr(b.path, a.path) || a.line - b.line
+  decisions.sort(sortReg)
+  questions.sort(sortReg)
   const renderReg = (kind, found) => {
     const [title, note] = kind === 'decisions'
       ? ['Decisions', 'Collected from the `## Decisions` and `## Key Decisions` sections across notes, newest first.']
@@ -4029,14 +4062,12 @@ export function extractRegisters(pages) {
     for (const m of orderedMonths) {
       out.push(`## ${m}`, '')
       for (const it of months.get(m)) {
-        out.push(`- ${it.date || 'undated'} [${it.title}](../${kbLink(it.path)}) — ${it.text}`)
+        out.push(`- ${it.date || 'undated'} [${oneLine(it.title)}](../${kbLink(it.path)}) — ${oneLine(it.text)}`)
       }
       out.push('')
     }
     return `${out.join('\n').replace(/\n+$/, '')}\n`
   }
-  const decisions = collect('decisions')
-  const questions = collect('questions')
   return {
     decisions,
     questions,
@@ -4046,14 +4077,24 @@ export function extractRegisters(pages) {
 }
 
 /** Deterministically build and write `INDEX.md`, per-folder `<folder>/INDEX.md`, `registers/DECISIONS.md`,
- *  `registers/OPEN_QUESTIONS.md`, and `LOG.md` for Compiled Twin v2 vault `v`. Writes only changed files. */
+ *  `registers/OPEN_QUESTIONS.md`, and `LOG.md` for Compiled Twin v2 vault `v`. Writes only clean, generated files via CAS. */
 export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
+  const io = {
+    read: (rel, max = 65536) => { try { return ctx.fs.read(v.root, rel, max) } catch { return null } },
+    isFile: (rel) => { try { const st = ctx.fs.stat(v.root, rel); return !!st && st.kind === 'file' && st.real != null } catch { return false } },
+    isDir: (rel) => { try { const st = ctx.fs.stat(v.root, rel); return !!st && st.kind === 'dir' && st.real != null } catch { return false } },
+  }
+  if (!isTwinV2(v, ix, io)) throw new Error('kb_index applies only to Compiled Twin v2 vaults')
+
   const knDir = vaultPath(v, 'pages') || (v && v.detected && v.detected.pages) || ''
   const skipDirs = ['sources', 'templates']
     .map((k) => vaultPath(v, k) || (v && v.detected && v.detected[k]) || '')
     .filter(Boolean)
   const walked = await ctx.fs.walk(v.root, { ...(knDir ? { path: knDir } : {}), ext: ['md'], max: 100000 })
   const existingFolders = new Set()
+  for (const std of Object.keys(KB_FOLDER_NOTES)) {
+    if (io.isDir(relJoin(knDir, std))) existingFolders.add(std)
+  }
   const pageEntries = []
   for (const f of walked) {
     if (f.path.split('/').some(machinery) || skipDirs.some((s) => under(f.path, s))) continue
@@ -4069,35 +4110,35 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
   }
   pageEntries.sort((a, b) => cmpStr(a.sub, b.sub))
 
+  // QuickJS 64 MB budget: read <= 40 files per batch and extract register items immediately so full text is never retained.
+  const KB_INDEX_BATCH = 40
   const pages = []
-  for (let i = 0; i < pageEntries.length; i += 50) {
-    const chunk = pageEntries.slice(i, i + 50)
+  for (let i = 0; i < pageEntries.length; i += KB_INDEX_BATCH) {
+    const chunk = pageEntries.slice(i, i + KB_INDEX_BATCH)
     const texts = await ctx.fs.readMany(v.root, chunk.map((c) => c.rel), 2 << 20)
     chunk.forEach((c, idx) => {
       const text = texts[idx]
-      if (text == null) return
+      if (text == null || text.includes('\0')) return
       const sp = scanPage(c.sub, text, c.size, c.mtime, { full: true })
       const meta = twinPageMeta(sp)
       const statusProp = fmGet(sp.props, 'status')
-      const hubProp = fmGet(sp.props, 'hub')
+      const regItems = extractPageRegisterItems({ ...sp, path: c.sub, text })
       pages.push({
         path: c.sub,
-        title: sp.title,
+        title: oneLine(sp.title),
         date: meta.date,
-        summary: meta.summary,
+        summary: oneLine(meta.summary),
         tags: sp.tags,
-        status: statusProp ? rsTrim(propText(statusProp)) || 'current' : 'current',
-        hub: hubProp ? ['true', 'yes', '1'].includes(asciiLower(rsTrim(propText(hubProp)))) : false,
-        covers: meta.covers,
-        props: sp.props,
-        outline: sp.outline,
-        links: sp.links,
-        text,
+        status: statusProp ? oneLine(propText(statusProp)) || 'current' : 'current',
+        hub: meta.hub,
+        preDecisions: regItems.decisions,
+        preQuestions: regItems.questions,
       })
     })
   }
 
   const folders = new Map([['', []]])
+  const subtreeCounts = new Map()
   const ensureAncestors = (folder) => {
     let cur = folder
     while (cur) {
@@ -4110,6 +4151,11 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
     const parent = folderOf(p.path)
     ensureAncestors(parent)
     folders.get(parent).push(p)
+    let cur = parent
+    while (cur) {
+      subtreeCounts.set(cur, (subtreeCounts.get(cur) || 0) + 1)
+      cur = folderOf(cur)
+    }
   }
 
   const newestFirst = (list) => list.slice().sort((a, b) => {
@@ -4117,7 +4163,7 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
     if (ad !== bd) return bd - ad
     return cmpStr(b.date || '', a.date || '') || cmpStr(b.path, a.path)
   })
-  const countUnder = (folder) => pages.filter((p) => p.path.startsWith(`${folder}/`)).length
+  const countUnder = (folder) => subtreeCounts.get(folder) || 0
   const childrenOf = (folder) => [...folders.keys()].filter((f) => f && folderOf(f) === folder).sort(cmpStr)
   const entryLine = (p, href) => {
     const mark = p.status === 'superseded' ? ' *(superseded)*' : p.status === 'draft' ? ' *(draft)*' : ''
@@ -4134,6 +4180,9 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
   const outputs = new Map()
   const knPath = (sub) => relJoin(knDir, sub)
   const readExisting = (rel) => { try { return ctx.fs.read(v.root, rel, 2 << 20) } catch { return null } }
+  const readExistingStrict = (rel) => {
+    try { return ctx.fs.read(v.root, rel, { max: 2 << 20, strict: true }) } catch { return null }
+  }
 
   // Root INDEX.md (preserve custom `> Root of ...:` prefix if already present)
   const prevRootIdx = readExisting(knPath('INDEX.md')) || ''
@@ -4141,7 +4190,7 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
   const fileWord = `${pages.length} ${pages.length === 1 ? 'file' : 'files'}`
   const leadLine = rootMatch
     ? `> ${rootMatch[1]}: ${fileWord}.${rootMatch[2]}`
-    : `> Root of ${(v && v.name) || 'Knowledge'}: ${fileWord}. Browse a folder's \`INDEX.md\`, start from a compiled topic or hub below, and open only the sections you need (see [GUIDE.md](GUIDE.md)).`
+    : `> Root of ${oneLine((v && v.name) || 'Knowledge')}: ${fileWord}. Browse a folder's \`INDEX.md\`, start from a compiled topic or hub below, and open only the sections you need (see [GUIDE.md](GUIDE.md)).`
   const rootOut = [KB_GENERATED_HEADER, '# Knowledge Index', '', leadLine, '', '## Folders', '']
   for (const top of childrenOf('')) {
     const note = KB_FOLDER_NOTES[top]
@@ -4253,7 +4302,7 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
   const logRel = knPath('LOG.md')
   const prevLog = readExisting(logRel)
   const logLines = []
-  const explicit = opts.logEntry ? rsTrim(String(opts.logEntry)).replace(/^-+\s*/, '') : ''
+  const explicit = opts.logEntry ? oneLine(opts.logEntry).replace(/^-+\s*/, '') : ''
   if (prevSet) {
     for (const p of [...currentSet].sort(cmpStr)) {
       if (!prevSet.has(p) && !(explicit && explicit.includes(p))) logLines.push(`- ${day} added: ${p}`)
@@ -4274,17 +4323,88 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
     outputs.set(logRel, logLines.length ? `${baseLog}${logLines.join('\n')}\n` : baseLog)
   }
 
-  const written = []
-  for (const [rel, nextText] of outputs.entries()) {
-    const curText = readExisting(rel)
-    if (curText === nextText) continue
-    ctx.fs.write(v.root, rel, curText != null ? withLineEndings(curText, nextText) : nextText)
-    written.push(rel)
+  // Validate paths, reject symlinks, protect hand-edited non-generated files, and check git cleanliness (R30) before writing.
+  const skipped = []
+  const toWrite = []
+  for (const [rel, rawNextText] of outputs.entries()) {
+    const whyPath = pathProblem(rel)
+    if (whyPath) {
+      skipped.push({ path: rel, why: whyPath })
+      continue
+    }
+    let st = null
+    try { st = ctx.fs.stat(v.root, rel, { sha: true }) } catch { st = null }
+    if (st) {
+      if (st.kind === 'link' || st.real == null) {
+        skipped.push({ path: rel, why: 'is a link: Echo writes regular files, not symlinks' })
+        continue
+      }
+      if (st.kind !== 'file') {
+        skipped.push({ path: rel, why: 'not a file' })
+        continue
+      }
+      if (st.size > (2 << 20)) {
+        skipped.push({ path: rel, why: 'too large to edit' })
+        continue
+      }
+      const curText = readExistingStrict(rel)
+      if (curText === null) {
+        skipped.push({ path: rel, why: 'not UTF-8 text' })
+        continue
+      }
+      if (rel !== logRel && !curText.startsWith('<!-- Generated by kb index')) {
+        skipped.push({ path: rel, why: 'hand-edited file without kb index header' })
+        continue
+      }
+      const finalText = withLineEndings(curText, rawNextText)
+      if (finalText === curText) continue
+      toWrite.push({ rel, st, finalText })
+    } else {
+      toWrite.push({ rel, st: null, finalText: rawNextText })
+    }
   }
-  if (storeKey && ctx.store && ctx.store.write) {
+
+  let dirty = { paths: new Set(), why: null }
+  if (toWrite.length) {
+    const cands = toWrite.map((x) => x.rel)
+    if (typeof opts.dirtyCheck === 'function') {
+      dirty = await opts.dirtyCheck(cands)
+    } else if (v && v.commit && ctx.git && ctx.git.status) {
+      try {
+        const gs = await ctx.git.status(v.root, { paths: cands })
+        dirty = { paths: new Set(gs.map((x) => x.path)), why: null }
+      } catch (e) {
+        dirty = { paths: new Set(cands), why: String((e && e.message) || e) }
+      }
+    }
+    if (opts.cleanPaths) {
+      for (const cp of opts.cleanPaths) dirty.paths.delete(cp)
+    }
+  }
+
+  const written = []
+  for (const item of toWrite) {
+    if (dirty.paths.has(item.rel)) {
+      skipped.push({ path: item.rel, why: dirty.why || 'has uncommitted changes in git' })
+      continue
+    }
+    try {
+      ctx.fs.write(v.root, item.rel, item.finalText, item.st ? { ifSha: item.st.sha } : { createNew: true })
+      written.push(item.rel)
+    } catch (e) {
+      const msg = String((e && e.message) || e)
+      if (/changed since|there already/i.test(msg)) {
+        skipped.push({ path: item.rel, why: 'changed while Echo wrote it' })
+        continue
+      }
+      throw e
+    }
+  }
+
+  if (storeKey && ctx.store && ctx.store.write && !skipped.some((s) => s.path === logRel)) {
     try { ctx.store.write(storeKey, JSON.stringify({ pages: [...currentSet].sort(cmpStr) })) } catch { /* optional cache */ }
   }
-  return { written, pages: pages.length, decisions: regs.decisions.length, questions: regs.questions.length }
+  return { written, skipped, pages: pages.length, decisions: regs.decisions.length, questions: regs.questions.length }
 }
 
 /** Prompt for `compile_topic` runs: applies `.claude/skills/process-inbox/topic-compiler.md` on a vault copy. */
@@ -6198,7 +6318,10 @@ export function apply(ctx) {
       if (f.kind === 'broken') c = 'to'
       else if (f.kind === 'dead_row') c = near(link()) ? 'to' : 'remove'
       else if (f.kind === 'no_props') c = 'props'
-      else if (f.kind === 'not_in_index') c = 'row'
+      else if (f.kind === 'not_in_index') {
+        if (isTwinV2Now(v, ix)) throw new Error('Rebuild the index to include this page')
+        c = 'row'
+      }
       else if (f.kind === 'unknown_tag') throw new Error('Pick a tag the taxonomy allows')
       else throw new Error('Echo has no fix for this')
     }
@@ -6212,6 +6335,7 @@ export function apply(ctx) {
     if (f.kind === 'broken' && c === 'create') throw new Error('A new page is made with New page')
     if (f.kind === 'no_props' && c === 'props') return [c, [{ op: 'prepend', text: propertiesText(path, text, nameDate(path) || await firstCommitDay(v, path)) }], false]
     if (f.kind === 'not_in_index' && c === 'row') {
+      if (isTwinV2Now(v, ix)) throw new Error('Rebuild the index to include this page')
       const rel = f.subject.rels[0]
       const pt = readSafe(v, rel)
       if (pt === null) throw new Error(`${rel} can't be read`)
@@ -6257,7 +6381,7 @@ export function apply(ctx) {
     }
     if (f.by === 'ai') return f.fixable ? [c('ai', 'The change the AI check suggests')] : []
     if (f.kind === 'no_props') return [c('props', 'Add a title, a date and tags')]
-    if (f.kind === 'not_in_index') return [c('row', 'Add its row to the index')]
+    if (f.kind === 'not_in_index') return isTwinV2Now(v, ix) ? [] : [c('row', 'Add its row to the index')]
     if (f.kind === 'unknown_tag') {
       const t = tagTaxonomy((v.detected && v.detected.taxonomies) || [])
       const text = t ? readSafe(v, t) : null
@@ -6342,14 +6466,16 @@ export function apply(ctx) {
     const v = vaultOf(id)
     const ix = await index(v)
     const f = await findingByKey(v, ix, key)
+    const twinKbIndex = f.kind === 'not_in_index' && isTwinV2Now(v, ix)
     let fix
-    try { fix = fixValue(await fixOf(v, ix, f, choice || null)) } catch (e) { fix = { choice: choice || null, error: errText(e) } }
+    if (twinKbIndex) fix = { choice: null }
+    else { try { fix = fixValue(await fixOf(v, ix, f, choice || null)) } catch (e) { fix = { choice: choice || null, error: errText(e) } } }
     const out = { key, finding: pub(f), ignored: healthState(ctx.store.read(healthPath(v.id))).ignored.includes(key), choices: choicesOf(v, ix, f), fix }
     if (f.by === 'ai') out.ai = { quotes: f.ai.quotes, note: f.ai.note }
     if (f.kind === 'broken' && f.subject.link) out.new_page = { folder: folderOf(f.pages[0][0]), name: stripMd(linkBare(f.subject.link).split('/').pop()) }
     if (f.kind === 'topic_behind' && f.subject.topic) out.compile_topic = { path: f.pages[0][0], behind: (f.subject.behind || []).length }
     if (f.kind === 'topic_candidate' && f.subject.term) out.new_topic = { term: f.subject.term, folder: 'topics', template: 'topic-page.md' }
-    if (f.kind === 'not_in_index' && isTwinV2Now(v, ix)) out.kb_index = true
+    if (twinKbIndex) out.kb_index = true
     return out
   })
   // *Fix all*'s sheet: every fix of a kind *Fix all* applies, as Echo computes it now.
@@ -6901,22 +7027,41 @@ export function apply(ctx) {
     return { commit: rev || 'skipped: nothing changed', paths: rev ? ok : [], changed: changedNow }
   }
   const shaItems = (v, paths) => paths.map((p) => ({ path: p, sha: (statSafe(v, p, { sha: true }) || {}).sha || null }))
-  own('kb_index', async ({ id, logEntry, today: dayArg }) => {
+  own('kb_index', async ({ id, logEntry, today: dayArg, cleanPaths }) => {
     const v = vaultOf(id)
     if (!available(v)) throw new Error(`the vault's folder isn't there: ${v.root}`)
     if (hiddenText(v.root)) throw new Error(hiddenText(v.root))
     return serial(v.id, async () => {
       const ix = await index(v)
-      const res = await kbIndexVault(ctx, v, ix, { logEntry, today: dayArg })
+      let dirty = CLEAN
+      const res = await kbIndexVault(ctx, v, ix, {
+        logEntry,
+        today: dayArg,
+        cleanPaths,
+        dirtyCheck: async (rels) => {
+          if (!v.commit || !rels.length) return CLEAN
+          dirty = absorbPending(v, await dirtyOf(v, rels))
+          return dirty
+        },
+      })
       indexes.delete(v.id)
       try { ctx.store.remove(ixPath(v.id)) } catch { /* none */ }
       healthHeld.delete(v.id)
-      let commit = v.commit ? 'skipped: nothing written' : 'off'
-      if (res.written.length) {
-        if (v.commit) {
-          const r = await commitPaths(v, shaItems(v, res.written), `Echo: rebuild kb index (${res.written.length} ${res.written.length === 1 ? 'file' : 'files'})`)
+      const cleanWritten = res.written.filter((p) => !dirty.paths.has(p))
+      let commit = 'off'
+      if (v.commit) {
+        if (!res.written.length) {
+          const hadDirty = (res.skipped || []).some((s) => /uncommitted/i.test(s.why))
+          commit = hadDirty ? `skipped: ${dirty.why || 'the files had changes of yours that weren\'t committed'}` : 'skipped: nothing written'
+        } else if (!cleanWritten.length) {
+          commit = `skipped: ${dirty.why || 'the files had changes of yours that weren\'t committed'}`
+        } else {
+          const r = await commitPaths(v, shaItems(v, cleanWritten), `Echo: rebuild kb index (${cleanWritten.length} ${cleanWritten.length === 1 ? 'file' : 'files'})`)
           commit = r.commit
+          dropPending(v, r.paths, r.commit)
         }
+      }
+      if (res.written.length) {
         const cid = commitId(commit)
         record(v, { at: new Date().toISOString(), path: res.written[0], kind: 'edit', by: 'kb-index', ref: null, plus: 0, minus: 0, commit: cid, ...(res.written.length > 1 ? { also: res.written.slice(1) } : {}) })
       }

@@ -4,7 +4,7 @@ import * as nfs from 'node:fs'
 import * as npath from 'node:path'
 import * as obs from '../../plugins/obsidian/main.js'
 import { knActionOf } from '../../plugins/obsidian/seam.js'
-import { world, read, write, PKG } from './world.mjs'
+import { world, read, write, hasGit, gitOut, PKG } from './world.mjs'
 
 const modelViewSrc = ['model.js', 'view.js']
   .map((f) => nfs.readFileSync(npath.join(PKG, f), 'utf8'))
@@ -560,4 +560,171 @@ test('compile_topic runs Claude in copy mode with topic-compiler.md and produces
     []
   )
   assert.equal(entries[1].healthScore, 96)
+})
+
+test('kb_index enforces twin@2 guard, generated-header protection, symlink rejection, and R30 dirtyOf clean-tree commit invariant', async (t) => {
+  // 1. Non-twin@2 vault must refuse kb_index
+  const w1 = world({ twin1: true })
+  const v1 = await w1.vault('Legacy Twin 1', { git: false })
+  await assert.rejects(
+    () => w1.ctx.run('kb_index', { id: v1.id }),
+    /Compiled Twin v2/i
+  )
+
+  if (!hasGit) return t.skip('git not available')
+
+  // 2. Git-backed twin@2 vault: protect hand-edited INDEX.md, reject symlinks, and never sweep dirty user edits into git commit
+  const w = world({ git: true })
+  const dir = npath.join(w.base, 'git-twin-safety')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  gitOut(root, 'init', '-b', 'main')
+  gitOut(root, 'add', '.')
+  gitOut(root, 'commit', '-m', 'Initial twin@2 seed')
+
+  const added = await w.ctx.run('add', { root, name: 'Git Twin Safety', commit: true, anyway: true })
+
+  // Hand-edit knowledge/topics/INDEX.md without the generated header and commit it as user content
+  const handEditedTopicsIdx = '# Custom Curated Topics\n\nHand-written overview that must never be clobbered.\n'
+  write(root, 'knowledge/topics/INDEX.md', handEditedTopicsIdx)
+  gitOut(root, 'add', 'knowledge/topics/INDEX.md')
+  gitOut(root, 'commit', '-m', 'User curated topics index')
+
+  // Replace knowledge/clients/INDEX.md with a symlink to an outside/sibling file and commit or leave on disk
+  const symlinkTarget = npath.join(root, 'README.md')
+  nfs.unlinkSync(npath.join(root, 'knowledge/clients/INDEX.md'))
+  nfs.symlinkSync(symlinkTarget, npath.join(root, 'knowledge/clients/INDEX.md'))
+
+  // Make an uncommitted user edit to knowledge/LOG.md BEFORE running kb_index
+  const originalLog = read(root, 'knowledge/LOG.md')
+  const dirtyUserLog = `${originalLog}- 2026-12-02 · user-wip · uncommitted personal scratch line\n`
+  write(root, 'knowledge/LOG.md', dirtyUserLog)
+
+  // Add a new note so kb_index has real changes to write & commit
+  write(
+    root,
+    'knowledge/notes/2026-12-02-safety-check.md',
+    [
+      '---',
+      'title: |',
+      '  Safety Check',
+      '  With Multiline',
+      'date: 2026-12-02',
+      'tags: [meeting, architecture]',
+      'summary: |',
+      '  Verifies R30 git safety',
+      '  and single-line index bullets.',
+      '---',
+      '',
+      '# Safety Check',
+      '',
+      '## Decisions',
+      '',
+      '- Never overwrite uncommitted user edits.',
+      '',
+    ].join('\n')
+  )
+
+  const res = await w.ctx.run('kb_index', { id: added.id })
+  assert.ok(res.written.includes('knowledge/INDEX.md'))
+  assert.ok(res.written.includes('knowledge/notes/INDEX.md'))
+  assert.ok(!res.written.includes('knowledge/topics/INDEX.md'), 'hand-edited INDEX.md must not be overwritten')
+  assert.ok(!res.written.includes('knowledge/clients/INDEX.md'), 'symlinked INDEX.md must not be written')
+  assert.ok(!res.written.includes('knowledge/LOG.md'), 'git-dirty LOG.md must not be overwritten')
+  assert.ok(Array.isArray(res.skipped) && res.skipped.some((s) => s.path === 'knowledge/topics/INDEX.md'))
+  assert.ok(res.skipped.some((s) => s.path === 'knowledge/clients/INDEX.md'))
+  assert.ok(res.skipped.some((s) => s.path === 'knowledge/LOG.md'))
+
+  // Verify hand-edited topics/INDEX.md, symlink target README.md, and dirty LOG.md were preserved byte-for-byte
+  assert.equal(read(root, 'knowledge/topics/INDEX.md'), handEditedTopicsIdx)
+  assert.match(read(root, 'README.md'), /^# Synthetic Twin/)
+  assert.equal(read(root, 'knowledge/LOG.md'), dirtyUserLog)
+
+  // Verify git commit did NOT sweep dirty knowledge/LOG.md into HEAD
+  const committedFiles = gitOut(root, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').filter(Boolean)
+  assert.ok(committedFiles.includes('knowledge/INDEX.md'))
+  assert.ok(!committedFiles.includes('knowledge/LOG.md'), `dirty LOG.md swept into commit: ${committedFiles.join(', ')}`)
+  assert.match(gitOut(root, 'status', '--porcelain', 'knowledge/LOG.md'), /^\s*M\s+knowledge\/LOG\.md/)
+
+  // Verify multiline YAML title/summary were flattened to a single line in notes/INDEX.md
+  const notesIdx = read(root, 'knowledge/notes/INDEX.md')
+  assert.match(notesIdx, /\[Safety Check With Multiline\]\(2026-12-02-safety-check\.md\) — Verifies R30 git safety and single-line index bullets\./)
+})
+
+test('topicCandidates flags recurring terms even when a meeting note title contains the term or an unrelated topic title contains it as a substring', () => {
+  const termsText = [
+    '# Terms Taxonomy',
+    '',
+    '| Canonical term | Type | What it is | Common transcript / OCR variants |',
+    '|---|---|---|---|',
+    '| OrbitMesh | Platform | Internal service mesh | `Orbit Mesh` |',
+    '| API | Concept | Application programming interface | `APIs` |',
+    '| Capital | Domain | Capital allocation | `capital` |',
+    '',
+  ].join('\n')
+
+  const pages = [
+    // Topic page covering "Capital" whose title "Capital Planning" contains "api" as a substring!
+    {
+      path: 'topics/capital-planning.md',
+      title: 'Capital Planning',
+      covers: ['Capital'],
+      tags: ['topic'],
+      summary: 'Compiled position on capital allocation.',
+      headings: ['Current definition'],
+      body: 'Capital allocation governance.',
+    },
+    // 5 meeting notes: note #1 has BOTH OrbitMesh and API in its title!
+    ...[1, 2, 3, 4, 5].map((n) => ({
+      path: `notes/2026-11-0${n}-sync.md`,
+      title: n === 1 ? '2026-11-01 OrbitMesh & API Sync' : `2026-11-0${n} Platform Sync`,
+      covers: [],
+      tags: ['meeting'],
+      summary: 'Reviewed OrbitMesh gateway and API contracts alongside Capital budgets.',
+      headings: ['Decisions'],
+      body: 'OrbitMesh and API gateway limits.',
+    })),
+  ]
+
+  const cands = obs.topicCandidates(pages, termsText)
+  const names = cands.map((c) => c.term)
+  assert.ok(names.includes('OrbitMesh'), `OrbitMesh should be a candidate despite appearing in a meeting note title, got ${JSON.stringify(names)}`)
+  assert.ok(names.includes('API'), `API should be a candidate despite "Capital Planning" topic title substring, got ${JSON.stringify(names)}`)
+  assert.ok(!names.includes('Capital'), `Capital is already covered by topics/capital-planning.md`)
+})
+
+test('health_finding on not_in_index in a twin@2 vault exposes kb_index with empty choices and zero table-insert fix error', async () => {
+  const w = world()
+  const dir = npath.join(w.base, 'finding-twin-v2')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  const added = await w.ctx.run('add', { root, name: 'Finding Vault', anyway: true })
+  write(
+    root,
+    'knowledge/notes/2026-12-02-unindexed.md',
+    [
+      '---',
+      'title: "Unindexed Note"',
+      'date: 2026-12-02',
+      'tags: [meeting, gateway]',
+      'summary: "Waiting for kb_index."',
+      '---',
+      '',
+      '# Unindexed Note',
+      '',
+    ].join('\n')
+  )
+
+  const h = await w.ctx.run('health', { id: added.id })
+  const unindexed = h.findings.find((f) => f.kind === 'not_in_index')
+  assert.ok(unindexed, 'expected a not_in_index finding')
+
+  const detail = await w.ctx.run('health_finding', { id: added.id, key: unindexed.key })
+  assert.equal(detail.kb_index, true)
+  assert.deepEqual(detail.choices, [])
+  assert.equal(detail.fix.error, undefined)
 })

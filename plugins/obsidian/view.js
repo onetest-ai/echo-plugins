@@ -55,7 +55,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   })
 
   const st = () => {
-    if (!S.kn) S.kn = { data: null, vault: '', tab: 'home', path: '', tree: null, page: null, filter: 'all', q: '', hits: null, open: new Set(), rail: 'links', hist: null, ver: null, edit: null, graph: null, gopt: { hideIndex: true, isolated: true, tags: false, color: 'folder', depth: 0, sel: null, hidden: [] }, gq: '', settings: null, sheet: null, switcher: false, menu: null, busy: {}, error: null, chip: null, lastVault: null, ovr: {}, hl: null, hlKey: '', ing: null, ingRun: '', home: null, tabs: {} }
+    if (!S.kn) S.kn = { data: null, vault: '', tab: 'home', path: '', tree: null, page: null, filter: 'all', q: '', hits: null, open: new Set(), rail: 'links', hist: null, ver: null, edit: null, graph: null, gopt: { hideIndex: true, isolated: true, tags: false, color: 'folder', depth: 0, sel: null, hidden: [] }, gq: '', settings: null, sheet: null, switcher: false, menu: null, busy: {}, error: null, chip: null, lastVault: null, ovr: {}, hl: null, hlKey: '', health: null, ing: null, ingRun: '', home: null, tabs: {} }
     return S.kn
   }
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms))
@@ -137,8 +137,15 @@ export async function createKnowledge(ctx, hooks = {}) {
 
   async function load() {
     const s = st()
-    try { s.data = await get(knState()) } catch { return }
-    if (!s.vault && s.lastVault && vaults().some((v) => v.id === s.lastVault)) s.vault = s.lastVault
+    const hadVault = !!s.vault
+    const wantId = s.vault || s.lastVault || lastVaultStored() || ''
+    try { s.data = await get(wantId ? `api/kn?id=${enc(wantId)}` : 'api/kn') } catch { return }
+    if (wantId && vaults().some((v) => v.id === wantId)) s.gitFor = wantId
+    if (!s.vault && vaults().length) {
+      const pickId = (wantId && vaults().some((v) => v.id === wantId)) ? wantId : vaults()[0].id
+      s.vault = pickId
+      if (!hadVault) setTimeout(() => go(knRouteOf({ vault: pickId, tab: s.tab || 'home', path: here() }), { replace: true }))
+    }
     if (s.vault && !vault()) s.vault = ''
     if (s.vault) await loadVault()
   }
@@ -150,13 +157,15 @@ export async function createKnowledge(ctx, hooks = {}) {
     // Another vault shown: its git (the host reads git for the vault shown only).
     if (s.gitFor !== v.id) { s.gitFor = v.id; try { s.data = await get(knState()) } catch { /* app restarting */ } }
     if (v.available === false) return
-    // Health's number on its tab (Needs you), wherever the vault opens; the Health tab loads it with its view.
+    // Health's number on its tab (Needs you), wherever the vault opens; Home hydrates it from `/home`, and Health loads its view.
     const h = hl(), want = knHealthLoad(h, { vault: v.id, tab: s.tab, picked: h.picked })
     h.picked = false
-    if (want === 'count' && !h.loading) { h.loading = true; loadHealth({ detail: false }).then(() => { h.loading = false; render() }) }
-    // Ingest's number on its tab (changes waiting for review), wherever the vault opens; its tab loads it with its view.
+    const haveHomeHealth = !!(s.health && s.health.vault === v.id)
+    if (s.tab !== 'home' && want === 'count' && !haveHomeHealth && !h.loading) { h.loading = true; loadHealth({ detail: false }).then(() => { h.loading = false; render() }) }
+    // Ingest's number on its tab (changes waiting for review), wherever the vault opens; Home hydrates it from `/home`, and Ingest loads its view.
     const gi = ing()
-    if (s.tab !== 'ingest' && !gi.data && !gi.loading) { gi.loading = true; loadIngest().then(() => { gi.loading = false; render() }) }
+    const haveHomeIngest = !!(s.home && s.home.vault === v.id && s.home.data && s.home.data.coming_in)
+    if (s.tab !== 'home' && s.tab !== 'ingest' && !gi.data && !haveHomeIngest && !gi.loading) { gi.loading = true; loadIngest().then(() => { gi.loading = false; render() }) }
     if (s.tab === 'home') await loadHome()
     else if (s.tab === 'pages') {
       if (!s.tree || s.tree.vault !== v.id) await loadTree()
@@ -276,7 +285,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   function routeTo(r) {
     const s = st()
     // Another vault: its Pages open on its own index (Home names no page, so the last vault's would stay otherwise).
-    if (r.vault !== s.vault) { s.page = null; s.tree = null; s.graph = null; s.settings = null; s.edit = null; s.hits = null; s.q = ''; s.gq = ''; s.gopt.hidden = []; s.path = ''; s.ver = null }
+    if (r.vault !== s.vault) { s.page = null; s.tree = null; s.graph = null; s.settings = null; s.edit = null; s.hits = null; s.q = ''; s.gq = ''; s.gopt.hidden = []; s.path = ''; s.ver = null; s.health = null }
     s.vault = r.vault || s.lastVault || (vaults()[0] || {}).id || ''
     s.tab = r.tab
     if (s.vault) s.tabs[s.vault] = r.tab
@@ -369,11 +378,19 @@ export async function createKnowledge(ctx, hooks = {}) {
     const acts = v.available === false ? '' : `<button class="btn sm" data-kn="ask" title="Claude Code in this vault, in Echo's panel">${IC.ask} Ask the vault</button><button class="btn sm" data-kn="ing-add">${IC.tray} Add a source</button><button class="btn sm" data-kn="newpage">${IC.plus} New page</button><span class="kn-rel"><button class="icon-btn" data-kn="menu" data-menu="vault" aria-haspopup="menu" aria-expanded="${s.menu === 'vault'}" aria-label="More">${IC.more}</button>${menu}</span>`
     return `<header class="kn-head">${title()}${where}<span class="grow"></span>${acts}</header>`
   }
-  function tabs() {
+  const countsNow = () => {
     const s = st()
     const h = s.hl && s.hl.vault === s.vault && s.hl.data
     const gi = s.ing && s.ing.vault === s.vault && s.ing.data
-    const n = knTabCounts({ waiting: gi ? knIngestWaiting(gi.runs) : 0, needs: h ? knHealthList(h.findings).needs : 0 })
+    const hm = s.home && s.home.vault === s.vault && s.home.data
+    const hs = s.health && s.health.vault === s.vault ? s.health : (hm && hm.health) || null
+    const waiting = gi ? knIngestWaiting(gi.runs) : (hm && hm.coming_in ? hm.coming_in.waiting || 0 : 0)
+    const needs = h ? knHealthList(h.findings).needs : (hs ? hs.needs || 0 : 0)
+    return { waiting, needs }
+  }
+  function tabs() {
+    const s = st()
+    const n = knTabCounts(countsNow())
     const t = (id, label, count, name) => `<button class="tab" role="tab" data-kn="tab" data-kn-tab="${id}" aria-selected="${s.tab === id}"${count ? ` aria-label="${esc(name)}" title="${esc(name)}"` : ''}>${label}${count ? `<span class="kn-cnt" aria-hidden="true">${nf(count)}</span>` : ''}</button>`
     return `<div class="kn-tabs"><div class="tabs" role="tablist">${t('home', 'Home')}${t('pages', 'Pages')}${t('graph', 'Graph')}${t('ingest', 'Ingest', n.ingest, `Ingest, ${n.ingest} to review`)}${t('health', 'Health', n.health, knTabLabel('Health', n.health))}${t('settings', 'Settings')}</div></div>`
   }
@@ -904,6 +921,7 @@ export async function createKnowledge(ctx, hooks = {}) {
    *  looked at kept — and asked again, since the poll watches the pages' rev and a setting doesn't change it. */
   function hlReset(reload = true) {
     const s = st(), v = vault()
+    s.health = null
     s.hl = knHealthState(s.vault, s.hl && s.hl.vault === s.vault ? s.hl : null)
     if (reload && v && v.available !== false) loadHealth({ detail: s.tab === 'health' }).then(render)
   }
@@ -2035,12 +2053,16 @@ export async function createKnowledge(ctx, hooks = {}) {
     return s.home
   }
   async function loadHome() {
-    const v = vault(), g = homeSt()
+    const s = st(), v = vault(), g = homeSt()
     if (!v) return
     try {
       const d = await get(`api/kn/${enc(v.id)}/home`)
       if (homeSt() !== g) return
-      if (d.error) g.error = d.error; else Object.assign(g, { data: d, error: null })
+      if (d.error) g.error = d.error
+      else {
+        Object.assign(g, { data: d, error: null })
+        s.health = d.health ? { ...d.health, vault: v.id, rev: d.rev || null } : null
+      }
     } catch (e) { g.error = String(e.message || e) }
     // git is read on a thread of its own: Home asks again until its part is there (a few times, then the 2 s poll's rev).
     if (g.data && g.data.whats_new && ['reading', 'pending'].includes(g.data.whats_new.git) && g.polls < 20) {
@@ -2849,8 +2871,8 @@ export async function createKnowledge(ctx, hooks = {}) {
     settingsVaults, paletteActions, dropped, askVault, sheetKind: () => (st().sheet ? st().sheet.kind : null),
     closeSheet: () => dropSheet(), asking: () => !!st().asking, closeAsking: () => { st().asking = null }, editing: () => knPageEditing(S.kn),
     badge: () => {
-      const s = st(), h = s.hl && s.hl.vault === s.vault && s.hl.data, gi = s.ing && s.ing.vault === s.vault && s.ing.data
-      return (gi ? knIngestWaiting(gi.runs) : 0) + (h ? knHealthList(h.findings).needs : 0)
+      const c = countsNow()
+      return c.waiting + c.needs
     },
   }
 }

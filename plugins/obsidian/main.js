@@ -1196,18 +1196,25 @@ function blankSpans(t, open, close) {
 /** A line's code spans blanked: a run of backticks, at least one character, and the same run again (the longest run
  *  that closes, as 0.8's pattern takes it) — in linear time. */
 function blankCode(line) {
-  if (!line.includes('`')) return line
+  const first = line.indexOf('`')
+  if (first < 0 || line.indexOf('`', first + 2) < 0) return line
   const n = line.length
   // The longest run of backticks at or after each position (a run cut at it counts from there).
   const run = new Int32Array(n + 1)
   const most = new Int32Array(n + 2)
-  for (let i = n - 1; i >= 0; i--) { run[i] = line[i] === '`' ? run[i + 1] + 1 : 0; most[i] = Math.max(run[i], most[i + 1]) }
+  for (let i = n - 1; i >= 0; i--) {
+    const r = line.charCodeAt(i) === 96 ? run[i + 1] + 1 : 0
+    run[i] = r
+    const prev = most[i + 1]
+    most[i] = r > prev ? r : prev
+  }
   const out = []
   let at = 0
-  let i = line.indexOf('`')
+  let i = first
   while (i >= 0 && i < n) {
     const len = run[i]
-    const k = i + len < n ? Math.min(len, most[i + len + 1]) : 0
+    const after = i + len < n ? most[i + len + 1] : 0
+    const k = len < after ? len : after
     if (k > 0) {
       const close = line.indexOf('`'.repeat(k), i + len + 1)
       const from = i + len - k
@@ -1219,28 +1226,65 @@ function blankCode(line) {
   out.push(line.slice(at))
   return out.join('')
 }
+function fenceRun08(l) {
+  let p = 0
+  const n = l.length
+  while (p < n) { const c = l.charCodeAt(p); if (c !== 32 && c !== 9) break; p++ }
+  const ch = l.charCodeAt(p)
+  if (ch !== 96 && ch !== 126) return null
+  let e = p + 1
+  while (e < n && l.charCodeAt(e) === ch) e++
+  return e - p >= 3 ? l.slice(p, e) : null
+}
+function maskLines08(body, rawLines = null) {
+  const hasFence = body.includes('```') || body.includes('~~~')
+  const hasSpan = body.includes('%%') || body.includes('<!--') || body.includes('$$')
+  const hasTick = body.includes('`')
+  if (!hasFence && !hasSpan && !hasTick) return rawLines || body.split('\n')
+  let lines = null
+  if (hasFence) {
+    lines = rawLines ? rawLines.slice() : body.split('\n')
+    let fence = null
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i]
+      if (fence === null) {
+        const f = i < lines.length - 1 ? fenceRun08(l) : null
+        // An opening line needs a line after it.
+        if (f !== null) { fence = f; lines[i] = blankOut(l) }
+      } else {
+        let p = 0
+        while (p < l.length) { const c = l.charCodeAt(p); if (c !== 32 && c !== 9) break; p++ }
+        const closes = l.startsWith(fence, p)
+        lines[i] = blankOut(l)
+        if (closes) fence = null
+      }
+    }
+  }
+  if (hasSpan) {
+    let t = lines ? lines.join('\n') : body
+    t = blankSpans(t, '%%', '%%')
+    t = blankSpans(t, '<!--', '-->')
+    t = blankSpans(t, '$$', '$$')
+    lines = t.split('\n')
+    if (t.includes('`')) {
+      for (let i = 0; i < lines.length; i++) if (lines[i].includes('`')) lines[i] = blankCode(lines[i])
+    }
+    return lines
+  }
+  if (!lines) lines = rawLines ? rawLines.slice() : body.split('\n')
+  if (hasTick) {
+    for (let i = 0; i < lines.length; i++) if (lines[i].includes('`')) lines[i] = blankCode(lines[i])
+  }
+  return lines
+}
 /** 0.8's mask: a body with its code (fenced blocks, code spans), comments (`%%…%%`, `<!-- -->`) and math (`$$…$$`)
  *  blanked, every character kept in its place so lines and positions stay the text's. */
 export function mask08(body) {
-  const lines = body.split('\n')
-  let fence = null
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i]
-    if (fence === null) {
-      const m = /^[ \t]*(`{3,}|~{3,})/.exec(l)
-      // An opening line needs a line after it.
-      if (m && i < lines.length - 1) { fence = m[1]; lines[i] = blankOut(l) }
-    } else {
-      const closes = l.replace(/^[ \t]*/, '').startsWith(fence)
-      lines[i] = blankOut(l)
-      if (closes) fence = null
-    }
-  }
-  let t = lines.join('\n')
-  t = blankSpans(t, '%%', '%%')
-  t = blankSpans(t, '<!--', '-->')
-  t = blankSpans(t, '$$', '$$')
-  return t.split('\n').map(blankCode).join('\n')
+  const hasFence = body.includes('```') || body.includes('~~~')
+  const hasSpan = body.includes('%%') || body.includes('<!--') || body.includes('$$')
+  const hasTick = body.includes('`')
+  if (!hasFence && !hasSpan && !hasTick) return body
+  return maskLines08(body).join('\n')
 }
 
 export const WIKI08 = /(!?)\[\[([^\[\]\n]+?)\]\]/g
@@ -1248,26 +1292,46 @@ export const MD08 = /(!?)\[((?:[^\[\]\n]|\[[^\]\n]*\])*)\]\((<[^>\n]+>|[^)\s]+)(
 const TAG08 = /(^|\s)#([\p{L}\p{N}_\/-]+)/gu
 const tagOk08 = (t) => /[^\d\/]/u.test(t)
 
+function isSpaceCode08(c) {
+  if (c <= 32) return c === 32 || (c >= 9 && c <= 13)
+  if (c < 160) return false
+  return c === 160 || c === 5760 || (c >= 8192 && c <= 8202) || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288 || c === 65279
+}
+
 /** 0.8's Markdown links of one line (`MD08`'s matches, in order), found in linear time: `[{at, end, embed, text,
  *  target}]`. */
 function mdLinks08(line, max) {
-  const n = line.length
   const out = []
   if (!line.includes('](')) return out
-  const nextOf = (pred) => { const a = new Int32Array(n + 2).fill(-1); for (let i = n - 1; i >= 0; i--) a[i] = pred(line[i]) ? i : a[i + 1]; return a }
-  const nBr = nextOf((c) => c === '[' || c === ']')
-  const nClose = nextOf((c) => c === ']')
-  const nGt = nextOf((c) => c === '>')
-  const nStop = nextOf((c) => c === ')' || /\s/.test(c))
-  const nQuote = nextOf((c) => c === '"' || c === "'")
+  const n = line.length
+  const nBr = new Int32Array(n + 2)
+  const nClose = new Int32Array(n + 2)
+  const nGt = new Int32Array(n + 2)
+  const nStop = new Int32Array(n + 2)
+  const nQuote = new Int32Array(n + 2)
+  let br = -1, cl = -1, gt = -1, st = -1, qt = -1
+  nBr[n] = nBr[n + 1] = -1
+  nClose[n] = nClose[n + 1] = -1
+  nGt[n] = nGt[n + 1] = -1
+  nStop[n] = nStop[n + 1] = -1
+  nQuote[n] = nQuote[n + 1] = -1
+  for (let i = n - 1; i >= 0; i--) {
+    const c = line.charCodeAt(i)
+    if (c === 91 || c === 93) { br = i; if (c === 93) cl = i }
+    else if (c === 62) gt = i
+    else if (c === 34 || c === 39) qt = i
+    if (c === 41 || isSpaceCode08(c)) st = i
+    nBr[i] = br; nClose[i] = cl; nGt[i] = gt; nStop[i] = st; nQuote[i] = qt
+  }
   // After an address ending at `p`: `)`, or spaces, a quoted title and `)` → the match's end, or -1.
   const tail = (p) => {
-    if (line[p] === ')') return p + 1
+    if (line.charCodeAt(p) === 41) return p + 1
     let q = p
-    while (line[q] === ' ' || line[q] === '\t') q++
-    if (q === p || (line[q] !== '"' && line[q] !== "'")) return -1
+    while (q < n) { const c = line.charCodeAt(q); if (c !== 32 && c !== 9) break; q++ }
+    const qc = line.charCodeAt(q)
+    if (q === p || (qc !== 34 && qc !== 39)) return -1
     const r = nQuote[q + 1]
-    return r >= 0 && line[r + 1] === ')' ? r + 2 : -1
+    return r >= 0 && line.charCodeAt(r + 1) === 41 ? r + 2 : -1
   }
   let budget = 65536 + 8 * n
   let pos = 0
@@ -1281,14 +1345,14 @@ function mdLinks08(line, max) {
       budget--
       const b = nBr[j]
       if (b < 0) break
-      if (line[b] === ']') { textEnd = b; break }
+      if (line.charCodeAt(b) === 93) { textEnd = b; break }
       const c = nClose[b + 1]
       if (c < 0) break
       j = c + 1
     }
-    if (textEnd >= 0 && line[textEnd + 1] === '(') {
+    if (textEnd >= 0 && line.charCodeAt(textEnd + 1) === 40) {
       const d = textEnd + 2
-      if (line[d] === '<') {
+      if (line.charCodeAt(d) === 60) {
         const e = nGt[d + 1]
         if (e > d + 1) { const t = tail(e + 1); if (t >= 0) { end = t; target = line.slice(d, e + 1) } }
       }
@@ -1298,7 +1362,7 @@ function mdLinks08(line, max) {
       }
     }
     if (end < 0) { pos = s + 1; continue }
-    out.push({ at: s, end, embed: s - 1 >= pos && line[s - 1] === '!', text: line.slice(s + 1, textEnd), target })
+    out.push({ at: s, end, embed: s - 1 >= pos && line.charCodeAt(s - 1) === 33, text: line.slice(s + 1, textEnd), target })
     pos = end
   }
   return out
@@ -1307,24 +1371,27 @@ function mdLinks08(line, max) {
 /** A heading on a (masked) line, 0.8's way — `#`…`######`, a space or tab, then something: its level, or 0. */
 function headingLevel(l) {
   let h = 0
-  while (h < l.length && l[h] === '#') h++
-  if (h < 1 || h > 6 || (l[h] !== ' ' && l[h] !== '\t')) return 0
+  const n = l.length
+  while (h < n && l.charCodeAt(h) === 35) h++
+  const sp = l.charCodeAt(h)
+  if (h < 1 || h > 6 || (sp !== 32 && sp !== 9)) return 0
   // `[ \t]+(.+?)`: at least one character after the first space, which may be a space itself.
-  return l.length - h >= 2 ? h : 0
+  return n - h >= 2 ? h : 0
 }
 /** A heading's text from its raw line: its marks and a closing run of `#` dropped, trimmed (linear). */
 function headingText(raw) {
   let a = 0
-  while (raw[a] === '#') a++
-  while (raw[a] === ' ' || raw[a] === '\t') a++
+  const n = raw.length
+  while (a < n && raw.charCodeAt(a) === 35) a++
+  while (a < n) { const c = raw.charCodeAt(a); if (c !== 32 && c !== 9) break; a++ }
   // 0.8's `[ \t]+#*[ \t]*$` ends at the line's end: a `\r` there keeps the closing marks (then trimmed away).
-  if (raw.endsWith('\r')) return raw.slice(a).trim()
-  let e1 = raw.length
-  while (e1 > a && (raw[e1 - 1] === ' ' || raw[e1 - 1] === '\t')) e1--
+  if (n > 0 && raw.charCodeAt(n - 1) === 13) return raw.slice(a).trim()
+  let e1 = n
+  while (e1 > a) { const c = raw.charCodeAt(e1 - 1); if (c !== 32 && c !== 9) break; e1-- }
   let e2 = e1
-  while (e2 > a && raw[e2 - 1] === '#') e2--
+  while (e2 > a && raw.charCodeAt(e2 - 1) === 35) e2--
   let e3 = e2
-  while (e3 > a && (raw[e3 - 1] === ' ' || raw[e3 - 1] === '\t')) e3--
+  while (e3 > a) { const c = raw.charCodeAt(e3 - 1); if (c !== 32 && c !== 9) break; e3-- }
   const cut = e2 < e1 && e3 < e2 ? e3 : e1
   return raw.slice(a, cut).trim()
 }
@@ -1352,21 +1419,25 @@ export function scanPage(path, text, size = 0, mtime = 0, opts = {}) {
     links.push(full ? { target, line, wiki, embed, ...more } : { target, line, wiki, embed })
   }
   // Links in the properties (`company: "[[Acme]]"`), as Obsidian counts them.
-  f8.fm.forEach((line, i) => { for (const m of line.matchAll(WIKI08)) addLink(m[2], i + 2, true, !!m[1], { prop: true }) })
+  for (let i = 0; i < f8.fm.length; i++) {
+    const line = f8.fm[i]
+    if (line.includes('[[')) for (const m of line.matchAll(WIKI08)) addLink(m[2], i + 2, true, !!m[1], { prop: true })
+  }
   const rawLines = f8.body.split('\n')
-  const masked = mask08(f8.body).split('\n')
-  masked.forEach((line, i) => {
+  const masked = maskLines08(f8.body, rawLines)
+  for (let i = 0; i < masked.length; i++) {
+    const line = masked[i]
     const at = f8.start + i
     if (line.includes('[[')) for (const m of line.matchAll(WIKI08)) addLink(m[2], at, true, !!m[1])
     if (line.includes('](')) for (const m of mdLinks08(line, PAGE_MAX_LINKS)) addLink(m.target, at, false, m.embed, { text: m.text })
     if (line.includes('#')) for (const m of line.matchAll(TAG08)) addTag(m[2].replace(/\/+$/, ''))
-    const h = line[0] === '#' ? headingLevel(line) : 0
+    const h = line.charCodeAt(0) === 35 ? headingLevel(line) : 0
     if (h && outline.length < PAGE_MAX_HEADINGS) outline.push([h, headingText(rawLines[i]), at])
     if (full) {
       if (line.includes('^')) { const b = /(?:^|\s)\^([A-Za-z0-9-]+)[ \t]*\r?$/.exec(line); if (b) blocks.push([b[1], at]) }
       if (line.includes('[')) { const t = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[(.)\][ \t]+/.exec(line); if (t) tasks.push([at, t[1], rawLines[i].slice(t[0].length).trim().slice(0, 300)]) }
     }
-  })
+  }
   const headings = outline.map(([l, t]) => [l, t])
   const stem = path.split('/').pop().replace(/(\.md)+$/, '').replace(/(\.MD)+$/, '')
   const titleProp = fmGet(props, 'title')
@@ -3893,28 +3964,56 @@ export function apply(ctx) {
   // One string for the same link target or tag across the pages of a build (a hub's name, written on hundreds of pages,
   // is kept once).
   const intern = (pool, x) => { const have = pool.get(x); if (have !== undefined) return have; pool.set(x, x); return x }
+  const sameVal08 = (a, b) => {
+    if (a === b) return true
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+  const sameProps08 = (a, b) => {
+    const ka = Object.keys(a), kb = Object.keys(b)
+    if (ka.length !== kb.length) return false
+    for (let i = 0; i < ka.length; i++) {
+      const k = ka[i]
+      if (!(k in b) || !sameVal08(a[k], b[k])) return false
+    }
+    return true
+  }
   const noteRecord = (path, text, size, mtime, pool = new Map()) => {
     const sp = scanPage(path, text, size, mtime, { full: true })
     const r = { p: path, s: size, m: mtime, T: sp.title }
     if (sp.has_props) r.hp = 1
-    if (sp.props.length) r.fp = sp.props.flatMap(([k, x]) => [k, KINDS3.indexOf(x.t), x.v])
+    if (sp.props.length) {
+      const fp = []
+      for (let i = 0; i < sp.props.length; i++) { const [k, x] = sp.props[i]; fp.push(k, KINDS3.indexOf(x.t), x.v) }
+      r.fp = fp
+    }
     // 0.8's properties only where they differ from the engine's (a plain value with ` #…`, a list 0.8 split itself).
-    const same = JSON.stringify(sorted08(props08Of(r.fp))) === JSON.stringify(sorted08(sp.props08))
+    const same = !r.fp ? Object.keys(sp.props08).length === 0 : sameProps08(props08Of(r.fp), sp.props08)
     if (!same) r.op = sp.props08
     if (sp.tags.length) r.tg = sp.tags.map((t) => intern(pool, t))
     if (sp.links.length) {
       // Not an array slot per link (16 bytes each in QuickJS): one string of the targets, the numbers in an Int32Array.
-      r.ln = sp.links.map((l) => l.target).join('\0')
-      r.lf = Int32Array.from(sp.links, (l) => l.line * 8 + ((l.embed ? EMBED : 0) | (l.wiki ? 0 : MDLINK) | (l.prop ? INPROPS : 0)))
-      const texts = sp.links.filter((l) => !l.wiki).map((l) => l.text || '')
-      if (texts.some((t) => t !== '')) r.lt = texts.join('\0')
+      const nL = sp.links.length
+      const targets = new Array(nL)
+      const lf = new Int32Array(nL)
+      const texts = []
+      let hasText = false
+      for (let i = 0; i < nL; i++) {
+        const l = sp.links[i]
+        targets[i] = l.target
+        lf[i] = l.line * 8 + ((l.embed ? EMBED : 0) | (l.wiki ? 0 : MDLINK) | (l.prop ? INPROPS : 0))
+        if (!l.wiki) { const tx = l.text || ''; texts.push(tx); if (tx !== '') hasText = true }
+      }
+      r.ln = targets.join('\0')
+      r.lf = lf
+      if (hasText) r.lt = texts.join('\0')
     }
     if (sp.outline.length) r.hd = sp.outline.flat()
     if (sp.blocks.length) r.bk = sp.blocks.flat()
     if (sp.tasks.length) r.tk = sp.tasks.flat()
     return r
   }
-  const sorted08 = (o) => Object.keys(o).sort().map((k) => [k, o[k]])
   // 0.8's properties as derived from the engine's (`fp`): a list as its items, an empty text as [].
   const props08Of = (fp) => { const o = {}; for (const [k, t, v] of triples(fp)) if (k) o[k] = KINDS3[t] === 'text' && v === '' ? [] : v; return o }
   // Each link of a record: fn(target, line, flags, link number).
@@ -4035,7 +4134,7 @@ export function apply(ctx) {
       if (!j || j.v !== IX_VERSION || j.root !== v.root || j.pages !== pf || !Array.isArray(j.parts)) return null
       const recs = new Map()
       for (const part of j.parts) for (const n of JSON.parse(ctx.store.read(`vaults/${v.id}/index/${part}`) || 'null')) recs.set(n.p, n)
-      return { recs, files: j.files || [] }
+      return { recs, files: j.files || [], rev: typeof j.rev === 'string' ? j.rev : null }
     } catch { return null }
   }
   const save = (v, ix, pf, files) => {
@@ -4074,16 +4173,26 @@ export function apply(ctx) {
   }
   // A cheap revision of the vault's pages: their paths, sizes and times (scan.rs `rev`).
   const revOf = (list) => ctx.crypto.sha256(list.slice().sort((a, b) => cmpStr(a.path, b.path)).map((f) => `${f.path}\0${f.size}\0${f.mtime}\n`).join('')).slice(0, 16)
+  const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
   const build = async (v) => {
     const pf = vaultPath(v, 'pages')
     const all = await pageFiles(v)
-    const held = indexes.get(v.id)
-    const old = (held && held.pf === pf ? held : null) || stored(v, pf) || { recs: new Map(), files: [] }
-    const recs = new Map(), files = [], todo = [], mds = []
-    const pool = new Map()
+    const files = [], mds = []
     for (const f of all) {
-      if (!isMd(f.path)) { files.push(f.path); continue }
-      mds.push(f)
+      if (isMd(f.path)) mds.push(f)
+      else files.push(f.path)
+    }
+    const nextRev = revOf(mds)
+    const held = indexes.get(v.id)
+    if (held && held.pf === pf && held.rev === nextRev && held.mdCount === mds.length && sameList(files, held.files)) {
+      held.at = Date.now()
+      return held
+    }
+    const disk = held && held.pf === pf ? null : stored(v, pf)
+    const old = (held && held.pf === pf ? held : disk) || { recs: new Map(), files: [], rev: null }
+    const recs = new Map(), todo = []
+    const pool = new Map()
+    for (const f of mds) {
       const prev = old.recs.get(f.path)
       if (prev && prev.m === f.mtime && prev.s === f.size && 'T' in prev) {
         // Read back from the store: its link targets and tags shared again.
@@ -4093,11 +4202,11 @@ export function apply(ctx) {
       }
       else todo.push(f)
     }
-    // In batches off the plugin's own time slice: 200 files or 8 MB at most a batch, 2 MB of a file (scan.rs READ_MAX).
+    // In batches off the plugin's own time slice: 40 files or 8 MB at most a batch, 2 MB of a file (scan.rs READ_MAX).
     for (let i = 0; i < todo.length;) {
       const batch = []
       let bytes = 0
-      while (i < todo.length && batch.length < 200 && (!batch.length || bytes + Math.min(todo[i].size, READ_MAX) <= 8 << 20)) { bytes += Math.min(todo[i].size, READ_MAX); batch.push(todo[i++]) }
+      while (i < todo.length && batch.length < 40 && (!batch.length || bytes + Math.min(todo[i].size, READ_MAX) <= 8 << 20)) { bytes += Math.min(todo[i].size, READ_MAX); batch.push(todo[i++]) }
       const texts = await ctx.fs.readMany(v.root, batch.map((f) => f.rel), READ_MAX)
       // A file that can't be read, or holds a NUL (not text), isn't a page.
       batch.forEach((f, k) => { const t = texts[k]; if (t != null && !t.includes('\0')) recs.set(f.path, noteRecord(f.path, t, f.size, f.mtime, pool)) })
@@ -4105,9 +4214,11 @@ export function apply(ctx) {
     const sorted = new Map([...recs.keys()].sort(cmpStr).map((p) => [p, recs.get(p)]))
     const ix = derive(sorted, files)
     ix.pf = pf
-    ix.rev = revOf(mds)
+    ix.rev = nextRev
+    ix.mdCount = mds.length
     indexes.set(v.id, ix)
-    if (todo.length || recs.size !== old.recs.size || files.join('\n') !== old.files.join('\n')) {
+    const warmMatch = !!(disk && !todo.length && disk.rev === nextRev && recs.size === disk.recs.size && sameList(files, disk.files))
+    if (!warmMatch && (todo.length || recs.size !== old.recs.size || !sameList(files, old.files) || old.rev !== nextRev)) {
       try { save(v, ix, pf, files) } catch (e) { ctx.log(`index ${v.id}: ${(e && e.message) || e}`) }
     }
     return ix
@@ -5410,8 +5521,8 @@ export function apply(ctx) {
     const fixable = h.findings.filter((f) => f.fixable)
     const kinds = new Map()
     for (const f of fixable) kinds.set(f.kind, (kinds.get(f.kind) || 0) + 1)
-    const graph = linkGraph(pagesOf(ix), indexPageOf(v), 'links')
     const ip = indexPageOf(v)
+    const graph = graphOf(ix, () => true, ip, 'links')
     const inbound = new Map()
     for (const [, b] of graph.edges) inbound.set(b, (inbound.get(b) || 0) + 1)
     const hubs = { index: ip && pageOf(ix, ip) ? { path: ip, links: graph.edges.filter(([a]) => a === ip).length } : null, pages: [...inbound].filter(([p]) => p !== ip).sort((a, b) => b[1] - a[1] || cmpStr(a[0], b[0])).slice(0, 5).map(([path, n]) => ({ path, in: n })) }
@@ -5420,14 +5531,14 @@ export function apply(ctx) {
     const ipath = vaultPath(v, 'index')
     const ist = ipath ? statSafe(v, ipath) : null
     const tags = new Set()
-    for (const p of pagesOf(ix)) for (const t of p.tags) tags.add(t)
+    for (const r of ix.recs.values()) for (const t of r.tg || NONE) tags.add(t)
     return {
       rev: ix.rev, fresh: false, suggestions: [], continue: [],
       whats_new: { rows: rows.slice(0, 40), git: gitWord, notes: vaultPath(v, 'notes') ? toPageRel(v, vaultPath(v, 'notes')) || '' : '' },
       health: { score: h.score.total, history: h.history, top: needs.slice(0, 3).map((f) => ({ key: f.key, title: f.title, kind: f.kind, by: f.by })), needs: needs.length, fixable: fixable.length, fixable_kinds: [...kinds].sort((a, b) => b[1] - a[1]), code_only: h.score.code_only, ai: h.ai ? h.ai.at : null },
       coming_in: await comingIn(v),
       hubs,
-      vault: { git: g.git ? { branch: g.git.branch, last } : null, index: ipath, index_bytes: ist && ist.kind === 'file' ? ist.size : null, pages_root: vaultPath(v, 'pages'), obsidian: !!(v.detected && v.detected.obsidian), profile: pid, profile_name: ((prof.profiles.find((p) => p.id === pid) || {}).name) || pid || '', pages: pagesOf(ix).length, tags: tags.size, skills: ((v.detected && v.detected.skills) || []).filter((k) => k.kind !== 'agents').length },
+      vault: { git: g.git ? { branch: g.git.branch, last } : null, index: ipath, index_bytes: ist && ist.kind === 'file' ? ist.size : null, pages_root: vaultPath(v, 'pages'), obsidian: !!(v.detected && v.detected.obsidian), profile: pid, profile_name: ((prof.profiles.find((p) => p.id === pid) || {}).name) || pid || '', pages: ix.recs.size, tags: tags.size, skills: ((v.detected && v.detected.skills) || []).filter((k) => k.kind !== 'agents').length },
     }
   })
 
@@ -6389,9 +6500,9 @@ export function apply(ctx) {
     return (h && oneLine(h.slice(2))) || name
   }
   // The queue (sources.rs `queue` + what is queued in the store and not written yet), newest first.
-  const queueOf = async (v) => {
-    const l = ledger(v)
-    const done = processedOf(v)
+  const queueOf = async (v, opts = {}) => {
+    const l = opts.ledger || ledger(v)
+    const done = opts.done || processedOf(v)
     const dir = sourcesDirOf(v)
     const files = await sourceFiles(v)
     // A Markdown source's own title: its first 64 KB, every file read in one go off the plugin's time slice.
@@ -6725,8 +6836,23 @@ export function apply(ctx) {
     }
   }
   // The catch-up as a command (the app runs it on start; a test or a terminal asks it).
-  ctx.command('catch_up', () => catchUp())
-  if (!ctx.terminal && ctx.echo) stampLedgers().then(() => catchUp()).catch((e) => ctx.log(`catch-up: ${errText(e)}`))
+  let startupCaughtUp = false
+  ctx.command('catch_up', () => { startupCaughtUp = true; return catchUp() })
+  if (!ctx.terminal && ctx.echo) {
+    const runStartupCatchUp = () => {
+      if (startupCaughtUp) return
+      startupCaughtUp = true
+      stampLedgers().then(() => catchUp()).catch((e) => ctx.log(`catch-up: ${errText(e)}`))
+    }
+    if (typeof globalThis.setTimeout === 'function') {
+      const tm = globalThis.setTimeout(runStartupCatchUp, 8000)
+      if (tm && typeof tm.unref === 'function') tm.unref()
+      if (ctx.onUnload) ctx.onUnload(() => globalThis.clearTimeout(tm))
+    } else {
+      const startedAt = Date.now()
+      ctx.every(10, () => { if (!startupCaughtUp && Date.now() - startedAt >= 8000) runStartupCatchUp() })
+    }
+  }
   if (!ctx.terminal) ctx.every(30, async () => { for (const v of load()) { try { await flushPending(v) } catch (e) { ctx.log(`commit of ${v.id}: ${errText(e)}`) } } })
 
   // ── commands: minutes ──
@@ -6932,9 +7058,9 @@ export function apply(ctx) {
     const dir = sourcesDirOf(v)
     const st = statSafe(v, dir)
     const there = !!st && st.kind === 'dir'
-    const q = await queueOf(v)
     const done = processedOf(v)
-    const offerN = l.baseline ? 0 : (await sourceFiles(v)).filter((f) => !done.has(f.path) && !l.sources[f.path]).length
+    const q = await queueOf(v, { ledger: l, done })
+    const offerN = l.baseline ? 0 : q.filter((x) => x.path && !done.has(x.path) && !l.sources[x.path]).length
     const count = (s) => q.filter((x) => x.state === s).length
     return {
       folder: dir, exists: there, create: there ? null : `Echo will create ${dir}/ with a README`,

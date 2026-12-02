@@ -269,7 +269,7 @@ export async function createKnowledge(ctx, hooks = {}) {
     }
     // Home: what came in, git's commits, a conversation — every 30 s while it shows; a change on disk at once (below).
     const hm0 = s.tab === 'home' && s.home && s.home.vault === v.id && s.home.data ? s.home : null
-    if (hm0 && ticks % 15 === 0) { const was = JSON.stringify(hm0.data); await loadHome(); if (JSON.stringify(hm0.data) !== was) render() }
+    if (hm0 && ticks % 15 === 0) { const was = JSON.stringify([hm0.data, countsNow()]); await loadHome(); if (JSON.stringify([hm0.data, countsNow()]) !== was) render() }
     let rev
     try { rev = (await get(`api/kn/${enc(v.id)}/rev`)).rev } catch { return }
     const h = s.hl && s.hl.vault === v.id && s.hl.data ? s.hl : null
@@ -278,9 +278,9 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (!known || rev === known) return
     await loadTree()
     if (s.tab === 'home') await loadHome()
-    // Health's findings, its number on the tab and the diff shown follow the change.
-    if (h) await loadHealth({ detail: s.tab === 'health' })
-    else if (s.tab !== 'home' && hs) await loadHealth({ detail: false })
+    // Health's findings, its number on the tab and the diff shown follow the change (Home got its summary from `loadHome`).
+    else if (h) await loadHealth({ detail: s.tab === 'health' })
+    else if (hs) await loadHealth({ detail: false })
     if (s.edit) {
       // Editing: the file changed under the editor? Say so; never replace what is typed.
       try { const p = await get(`api/kn/${enc(v.id)}/page?path=${enc(s.edit.path)}`); if (p.base && p.base !== s.edit.base) s.edit.conflict = { base: p.base, text: p.text, mtime: p.mtime } } catch { /* gone */ }
@@ -2070,6 +2070,10 @@ export async function createKnowledge(ctx, hooks = {}) {
       else {
         Object.assign(g, { data: d, error: null })
         s.health = d.health ? { ...d.health, vault: v.id, rev: d.rev || null } : null
+        // Supersede any older Ingest or Health snapshot while not actively polling/linting, so `countsNow()` stays in
+        // lockstep with Home's cards without duplicate IPCs on Home.
+        if (s.ing && s.ing.vault === v.id && !(s.ing.run && s.ing.run.polling)) s.ing.data = null
+        if (s.hl && s.hl.vault === v.id && !s.hl.linting) s.hl.data = null
       }
     } catch (e) { g.error = String(e.message || e) }
     // git is read on a thread of its own: Home asks again until its part is there (a few times, then the 2 s poll's rev).

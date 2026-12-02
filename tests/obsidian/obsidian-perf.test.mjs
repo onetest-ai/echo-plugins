@@ -457,6 +457,38 @@ test('tick() after switching from home to settings refreshes Health badge on rev
     })
     for (let i = 0; i < 14; i++) await kv.tick()
     assert.equal(kv.badge(), 2, '30s tick() on Settings refreshes Ingest waiting badge even when opened via Home')
+
+    // 3. Switch back to Home after `s.ing.data` (waiting=2) and `s.hl.data` (needs=0) were populated on Settings;
+    // when a new Health finding (#unlisted2, needs=1) and another review item (waiting=3) arrive, `loadHome()` and
+    // 30s `tick()` on Home must supersede stale `s.hl.data` and `s.ing.data` instead of freezing badges.
+    write(root, 'knowledge/notes/plan.md', '---\ntitle: Notes plan\ntags: [meeting, unlisted2]\n---\n# Notes plan\n\nSee [[topic/plan]] and [Cat](../CATALOG.md).\n')
+    const later = Math.floor(Date.now() / 1000) + 40
+    nfs.utimesSync(npath.join(root, 'knowledge/notes/plan.md'), later, later)
+    const now1 = Date.now
+    Date.now = () => now1() + 10000
+    try {
+      kv.route({ vault: 'my-twin', tab: 'home', path: '' })
+      await kv.loadVault()
+    } finally {
+      Date.now = now1
+    }
+    html = kv.view()
+    assert.equal(kv.badge(), 3, 'loadHome() supersedes stale s.hl.data (needs=0 -> 1) plus waiting=2')
+    assert.match(html, /Health, 1 needs you/)
+
+    host.files['vaults/my-twin/ingest/run-cli/review.json'] = JSON.stringify({
+      found: [{ path: 'knowledge/notes/a.md' }, { path: 'knowledge/notes/b.md' }, { path: 'knowledge/notes/c.md' }],
+      answers: {},
+    })
+    const now2 = Date.now
+    Date.now = () => now2() + 15000
+    try {
+      for (let i = 0; i < 15; i++) await kv.tick()
+    } finally {
+      Date.now = now2
+    }
+    assert.equal(kv.badge(), 4, '30s tick() on Home updates Ingest waiting badge (2 -> 3, plus needs=1) after s.ing.data was populated earlier')
+    assert.match(html, /Ingest, 3 to review/)
   } finally {
     for (const fn of unloads) fn()
     globalThis.localStorage = prevStorage

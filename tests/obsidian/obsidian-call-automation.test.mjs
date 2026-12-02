@@ -691,3 +691,154 @@ test('(f) Round 1 review regressions: empty-paths git.status + new-note dirtyOf,
   )
   assert.equal(exists(root, 'knowledge/topics/2026-12-02-symlink-escape-attempt.vtt'), false, 'never wrote through intra-vault directory symlink')
 })
+
+test('C1 & C3: pagesDir deep-link normalization (checkedPage, openSavedNote, loadPage) and save_minutes setChoice vault isolation', async () => {
+  const CALL_A = '2026-12-02_140000-client-sync'
+  const CALL_B = '2026-12-02_150000-private-off'
+  const CALL_C = '2026-12-02_160000-multi-vault'
+  const w = world({
+    git: false,
+    calls: [
+      call(CALL_A, 'Philips Sync'),
+      call(CALL_B, 'Private 1:1'),
+      call(CALL_C, 'Joint Architecture Sync'),
+    ],
+  })
+
+  // Vault 1: default Automatic Twin v2 vault (`ai-twin-knowledge`)
+  const defDir = npath.join(w.base, 'ai-twin-knowledge')
+  seedTwinV2ForAutomation(defDir)
+  const defRoot = nfs.realpathSync(defDir)
+  w.folders.push(defRoot)
+  const defVault = await w.ctx.run('add', { root: defRoot, name: 'AI Twin Knowledge', minutes: 'auto', commit: false, anyway: true, wait: false })
+  await w.ctx.run('set_default_vault', { id: defVault.id })
+
+  // Vault 2 & Vault 3: client vaults (`ask` mode)
+  const clientDir = npath.join(w.base, 'client-engagements')
+  seedTwinV2ForAutomation(clientDir)
+  const clientRoot = nfs.realpathSync(clientDir)
+  w.folders.push(clientRoot)
+  const clientVault = await w.ctx.run('add', { root: clientRoot, name: 'Client Engagements', minutes: 'ask', commit: false, anyway: true, wait: false })
+
+  const partnerDir = npath.join(w.base, 'partner-hub')
+  seedTwinV2ForAutomation(partnerDir)
+  const partnerRoot = nfs.realpathSync(partnerDir)
+  w.folders.push(partnerRoot)
+  const partnerVault = await w.ctx.run('add', { root: partnerRoot, name: 'Partner Hub', minutes: 'ask', commit: false, anyway: true, wait: false })
+
+  // C1a: vaults_summary and call_knowledge expose `pagesDir: 'knowledge'`
+  const summary = await w.ctx.run('vaults_summary', {})
+  for (const v of summary.vaults) assert.equal(v.pagesDir, 'knowledge')
+  const ckInitial = await w.ctx.run('call_knowledge', { call: { name: CALL_A, notes: true } })
+  for (const v of ckInitial.vaults) assert.equal(v.pagesDir, 'knowledge')
+
+  // C3a: Connect routes CALL_A to `clientVault` via `save_minutes(..., setChoice: true)` and then `minutes_written` fires:
+  // `onMinutes` must NOT double-save into `prefs.default` (`defVault`)!
+  const savedA = await w.ctx.run('save_minutes', {
+    call: CALL_A,
+    vaults: [clientVault.id],
+    setChoice: true,
+    transcriptMode: 'none',
+  })
+  assert.equal(savedA.choice, clientVault.id)
+  assert.equal(savedA.path, 'knowledge/notes/2026-11-05-philips-sync.md')
+  assert.equal(exists(clientRoot, savedA.path), true)
+
+  const onMinA = await w.ctx.fire('minutes_written', w.data.payload(CALL_A))
+  assert.equal(exists(defRoot, 'knowledge/notes/2026-11-05-philips-sync.md'), false, 'must NOT leak into default auto vault when setChoice locked call to clientVault')
+  assert.equal((onMinA && onMinA.saved ? onMinA.saved : []).length, 0)
+
+  // C3b: Connect explicit `"off"` rule (`vaults: [], setChoice: true`) clears queued call, sets `choice: 'none'`, and suppresses `minutes_written`
+  await w.ctx.run('queue_call', { call: CALL_B, vaultId: defVault.id })
+  const savedOff = await w.ctx.run('save_minutes', {
+    call: CALL_B,
+    vaults: [],
+    setChoice: true,
+  })
+  assert.deepEqual(savedOff, { saved: [], choice: 'none' })
+  assert.equal((await w.ctx.run('call_knowledge', { call: { name: CALL_B, notes: true } })).queued, null)
+  await w.ctx.fire('minutes_written', w.data.payload(CALL_B))
+  assert.equal(exists(defRoot, 'knowledge/notes/2026-11-05-private-1-1.md'), false, 'explicit vaults:[] with setChoice:true suppresses auto default vault')
+
+  // C3c: Multi-vault `vaults: [clientVault.id, partnerVault.id], setChoice: true` isolates to those two vaults
+  const savedMulti = await w.ctx.run('save_minutes', {
+    call: CALL_C,
+    vaults: [clientVault.id, partnerVault.id],
+    setChoice: true,
+    transcriptMode: 'none',
+  })
+  assert.deepEqual(savedMulti.choice, [clientVault.id, partnerVault.id])
+  await w.ctx.fire('minutes_written', w.data.payload(CALL_C))
+  assert.equal(exists(clientRoot, 'knowledge/notes/2026-11-05-joint-architecture-sync.md'), true)
+  assert.equal(exists(partnerRoot, 'knowledge/notes/2026-11-05-joint-architecture-sync.md'), true)
+  assert.equal(exists(defRoot, 'knowledge/notes/2026-11-05-joint-architecture-sync.md'), false)
+
+  // C1b: `page` (`checkedPage`) accepts vault-relative `"knowledge/notes/..."` and normalizes returned `path` to `"notes/..."`
+  const pageRes = await w.ctx.run('page', { id: clientVault.id, path: savedA.path })
+  assert.equal(pageRes.path, 'notes/2026-11-05-philips-sync.md')
+  assert.equal(pageRes.title, 'Philips Sync')
+
+  // C1c: `view.js` `openSavedNote` (before `load()` has populated `st().data`, using `call_knowledge.vaults[].pagesDir`)
+  // strips `"knowledge/"` AND `loadPage()` normalizes `#obsidian:knowledge/<vault>/pages/knowledge/notes/...` without hanging on skeleton!
+  const ckAfterA = await w.ctx.run('call_knowledge', { call: { name: CALL_A, notes: true } })
+  const unloads = []
+  const listeners = new Map()
+  const goEvents = []
+  let currentView = 'calls'
+  let kv = null
+  const clientCtx = {
+    ui: {
+      esc: (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      patch: () => {},
+      notice: () => {},
+    },
+    where: () => ({ view: currentView, recall: false }),
+    onUnload: (fn) => unloads.push(fn),
+    listen: (ev, fn) => listeners.set(ev, fn),
+    listenWindow: () => {},
+    go: (hash, opts) => goEvents.push({ hash, opts }),
+    render: () => {},
+    call: (cmd, args) => w.ctx.run(cmd, args),
+  }
+  const prevWin = globalThis.window
+  globalThis.window = { innerWidth: 1280 }
+  try {
+    kv = await createKnowledge(clientCtx, {
+      render: () => {},
+      call: () => ({ name: CALL_A, title: 'Philips Sync', notes: true, knowledge: ckAfterA }),
+    })
+    const click = listeners.get('click')
+    const fakeEl = (dataset) => ({
+      dataset,
+      hasAttribute: () => false,
+      matches: () => false,
+      closest: (sel) => (sel === '[data-kn]' ? { dataset, closest: () => null } : null),
+    })
+
+    // Click saved chip on Call page before `kv.load()` -> must strip `knowledge/` via `pagesDir`!
+    await click({ target: fakeEl({ kn: 'chip', knCall: CALL_A }), preventDefault: () => {} })
+    assert.equal(
+      goEvents[0]?.hash,
+      `obsidian:knowledge/${clientVault.id}/pages/${encodeURIComponent('notes/2026-11-05-philips-sync.md')}`,
+      'openSavedNote strips target vault pagesDir prefix'
+    )
+
+    // Direct navigation to vault-relative `#obsidian:knowledge/<vault>/pages/knowledge/notes/...`:
+    // `loadPage()` normalizes `s.path` + replaces hash + renders `<article class="kn-doc">` (never stuck on skeleton)!
+    goEvents.length = 0
+    currentView = 'obsidian:knowledge'
+    kv.route({ vault: clientVault.id, tab: 'pages', path: 'knowledge/notes/2026-11-05-philips-sync.md' })
+    await kv.load()
+    const html = kv.view()
+    assert.doesNotMatch(html, /class="skeleton"/, 'readerView must not hang on skeleton when deep-linked with knowledge/ prefix')
+    assert.match(html, /class="kn-doc selectable"/, 'readerView renders resolved note body')
+    assert.ok(
+      goEvents.some((e) => e.hash === `obsidian:knowledge/${clientVault.id}/pages/${encodeURIComponent('notes/2026-11-05-philips-sync.md')}` && e.opts?.replace === true),
+      'loadPage replaces unnormalized vault-relative route in place'
+    )
+  } finally {
+    for (const fn of unloads) fn()
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+  }
+})

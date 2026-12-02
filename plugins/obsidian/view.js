@@ -198,6 +198,10 @@ export async function createKnowledge(ctx, hooks = {}) {
       if (p.error) { s.page = { vault: v.id, path: s.path, error: p.error }; return }
       p.vault = v.id
       p.html = withExt(p.html)
+      if (p.path && p.path !== s.path) {
+        s.path = p.path
+        if (shown() && s.tab === 'pages') go(knRouteOf({ vault: v.id, tab: 'pages', path: p.path }), { replace: true })
+      }
       s.page = p
       if (s.rail === 'history') await loadHistory()
     } catch (e) { s.page = { vault: v.id, path: s.path, error: String(e.message || e) } }
@@ -1105,7 +1109,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       + (dt.new_topic ? `<button class="btn primary sm" id="kn-hl-topic-new" data-kn="hl-topic-new" data-name="${esc(dt.new_topic.term)}" data-kn-folder="${esc(dt.new_topic.folder)}">Create topic page</button>` : '')
       + (dt.compile_topic ? `<button class="btn primary sm" id="kn-hl-compile" data-kn="hl-compile-topic" data-path="${esc(dt.compile_topic.path)}"${s.busy.hlcompile ? ' disabled' : ''}>${s.busy.hlcompile ? 'Starting…' : `Compile topic (${nf(dt.compile_topic.behind)} behind)`}</button>` : '')
       + (dt.kb_index ? `<button class="btn primary sm" id="kn-hl-kb-index" data-kn="hl-kb-index"${s.busy.hlkbindex ? ' disabled' : ''}>${s.busy.hlkbindex ? 'Rebuilding…' : 'Rebuild index'}</button>` : '')
-      + (tax ? `<button class="btn sm" id="kn-hl-tax" data-kn="open" data-path="${esc(tax)}">Open the taxonomy</button>` : '')
+      + (tax ? `<button class="btn sm" id="kn-hl-tax" data-kn="open" data-path="${esc(toPage(tax) || tax)}">Open the taxonomy</button>` : '')
       + (ok ? `<button class="btn primary sm" id="kn-hl-fix" data-kn="hl-fix"${busy ? ' disabled' : ''}>${busy ? 'Fixing…' : 'Fix'}</button>` : '')
     return `<div ${card}>${head}${ai}${pick}${toLine}${diff ? `<div class="kn-fx-d">${pmOf(fx)}</div>${diff}` : ''}${reason}<div class="kn-fx-f"><span class="grow">${note}</span>${acts}</div></div>`
   }
@@ -2573,9 +2577,10 @@ export async function createKnowledge(ctx, hooks = {}) {
     }
     // A vault on another AI profile never takes this call by itself (its text stays on the call's profile); the
     // call's ⋯ → Save to Knowledge… can, after a warning.
+    const hasChoice = (id) => Array.isArray(choice) ? choice.includes(id) : choice === id
     const items = vs.map((v) => k.profile && v.profile !== k.profile
       ? `<button class="menu-item kn-mi" role="menuitemradio" aria-checked="false" disabled title="This call's text stays on its own AI profile; ⋯ → Save to Knowledge… can save it there after a warning."><span class="kn-sp"></span><span class="grow">${esc(v.name)}</span><span class="kn-mi-r">another AI profile</span></button>`
-      : `<button class="menu-item kn-mi${(choice ? choice === v.id : targets.has(v.id)) ? ' on' : ''}" role="menuitemradio" aria-checked="${choice ? choice === v.id : targets.has(v.id)}" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="${esc(v.id)}">${(choice ? choice === v.id : targets.has(v.id)) ? IC.check : '<span class="kn-sp"></span>'}<span class="grow">${esc(v.name)}</span><span class="kn-mi-r">${v.mode === 'auto' ? 'automatically' : v.mode === 'ask' ? 'when selected' : 'off'}</span></button>`).join('')
+      : `<button class="menu-item kn-mi${(choice ? hasChoice(v.id) : targets.has(v.id)) ? ' on' : ''}" role="menuitemradio" aria-checked="${choice ? hasChoice(v.id) : targets.has(v.id)}" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="${esc(v.id)}">${(choice ? hasChoice(v.id) : targets.has(v.id)) ? IC.check : '<span class="kn-sp"></span>'}<span class="grow">${esc(v.name)}</span><span class="kn-mi-r">${v.mode === 'auto' ? 'automatically' : v.mode === 'ask' ? 'when selected' : 'off'}</span></button>`).join('')
     return `<div class="menu kn-chip-menu" role="menu"><div class="kn-menu-h">Save this call's minutes to</div>${items}<div class="menu-sep"></div><button class="menu-item kn-mi${choice === 'none' ? ' on' : ''}" role="menuitem" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="none">${choice === 'none' ? IC.check : '<span class="kn-sp"></span>'}Don't save this call</button>${choice ? `<button class="menu-item kn-mi" role="menuitem" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="">Back to the vaults' rules</button>` : ''}<div class="kn-menu-foot">Saved after the minutes are written — never the audio, the transcript or the chat unless the vault asks for them.</div></div>`
   }
   /** The call's ⋯ items (`call.menu`): before minutes exist, *Send to Knowledge…* queues the destination; once saved or
@@ -3043,7 +3048,12 @@ export async function createKnowledge(ctx, hooks = {}) {
     }
   })
   function openSavedNote(vaultId, path) {
-    goVault(vaultId, 'pages', path)
+    const vData = vaults().find((x) => x.id === vaultId)
+    const vCall = (((S.call && S.call.knowledge) || {}).vaults || []).find((x) => x.id === vaultId)
+    const pf = (vData && vData.paths && vData.paths.pages) || (vCall && vCall.pagesDir) || ''
+    const rel = String(path || '')
+    const pagePath = pf && rel.startsWith(`${pf}/`) ? rel.slice(pf.length + 1) : rel
+    goVault(vaultId, 'pages', pagePath)
   }
   ctx.listen('input', (e) => {
     const t = e.target

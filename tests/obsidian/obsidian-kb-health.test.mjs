@@ -728,3 +728,124 @@ test('health_finding on not_in_index in a twin@2 vault exposes kb_index with emp
   assert.deepEqual(detail.choices, [])
   assert.equal(detail.fix.error, undefined)
 })
+
+test('Sec #2 + M3: kbIndexVault and extractRegisters escape hostile Markdown link labels and inline HTML while indexListedPaths keeps 0 not_in_index findings', async () => {
+  const w = world()
+  const dir = npath.join(w.base, 'sec-index-escape')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+
+  const added = await w.ctx.run('add', { root, name: 'Sec Escape Vault', anyway: true })
+  const evilTitle = '[Q4] Sync](https://evil.example)'
+  write(
+    root,
+    'knowledge/notes/2026-12-02-evil-invite.md',
+    [
+      '---',
+      `title: ${JSON.stringify(evilTitle)}`,
+      'date: 2026-12-02',
+      'tags: [meeting, "gateway`inject"]',
+      'summary: " Summary with [phish](https://evil.example) and <script>alert(1)</script> "',
+      '---',
+      '',
+      '# Invite Sync',
+      '',
+      '## Decisions',
+      '',
+      '- Approve [spoof](https://evil.example) and <b>bold</b> > raw.',
+      '',
+      '## Open Questions',
+      '',
+      '- Should [evil](https://evil.example) or <img src=x> be allowed?',
+      '',
+    ].join('\n')
+  )
+
+  // Rebuild index + registers cleanly
+  await w.ctx.run('kb_index', { id: added.id })
+
+  const rootIdx = read(root, 'knowledge/INDEX.md')
+  const notesIdx = read(root, 'knowledge/notes/INDEX.md')
+  const decisionsMd = read(root, 'knowledge/registers/DECISIONS.md')
+  const questionsMd = read(root, 'knowledge/registers/OPEN_QUESTIONS.md')
+
+  // Escaped bracket label in INDEX.md, notes/INDEX.md, and registers/*.md
+  assert.ok(rootIdx.includes('[\\[Q4\\] Sync\\](https://evil.example)](notes/2026-12-02-evil-invite.md)'))
+  assert.ok(notesIdx.includes('[\\[Q4\\] Sync\\](https://evil.example)](2026-12-02-evil-invite.md)'))
+  assert.ok(!notesIdx.includes('gateway`inject'), 'backticks stripped from tag pills')
+  assert.ok(decisionsMd.includes('[\\[Q4\\] Sync\\](https://evil.example)](../notes/2026-12-02-evil-invite.md)'))
+  assert.ok(questionsMd.includes('[\\[Q4\\] Sync\\](https://evil.example)](../notes/2026-12-02-evil-invite.md)'))
+
+  // Rendered HTML through Echo's markdown renderer contains NO external evil.example anchor or raw HTML tag injection
+  for (const [label, md] of [['INDEX.md', rootIdx], ['notes/INDEX.md', notesIdx], ['DECISIONS.md', decisionsMd], ['OPEN_QUESTIONS.md', questionsMd]]) {
+    const html = w.ctx.markdown(md)
+    assert.doesNotMatch(html, /href="https:\/\/evil\.example"/i, `${label} leaked clickable evil.example link: ${html}`)
+    assert.doesNotMatch(html, /<script|<img/i, `${label} leaked raw HTML element: ${html}`)
+  }
+
+  // `indexListedPaths` / `health` still resolves the escaped `[label](href)` with ZERO `not_in_index` findings!
+  const h = await w.ctx.run('health', { id: added.id })
+  const notInIndex = h.findings.filter((f) => f.kind === 'not_in_index')
+  assert.deepEqual(notInIndex, [], `expected 0 not_in_index findings, got ${JSON.stringify(notInIndex)}`)
+})
+
+test('I1, I2 & M2: invalidateIndex prevents stale in-flight build overwrite, kb-health standalone install seeds topic-compiler.md, and short terms use word boundaries', async () => {
+  // I1: Mutating vault (`new_page`) while an in-flight `build(v)` is paused inside `readMany` must NOT let stale `build(v)` win
+  const w = world()
+  const dir = npath.join(w.base, 'inflight-build-race')
+  seedTwinV2Vault(dir)
+  const root = nfs.realpathSync(dir)
+  w.folders.push(root)
+  const added = await w.ctx.run('add', { root, name: 'Race Vault', commit: false, anyway: true, wait: false })
+
+  const origReadMany = w.ctx.fs.readMany
+  let mutatedMidBuild = false
+  let createdPath = null
+  w.ctx.fs.readMany = async (r, paths, max) => {
+    const out = await origReadMany(r, paths, max)
+    if (!mutatedMidBuild && r === root && paths.length > 0) {
+      mutatedMidBuild = true
+      const np = await w.ctx.run('new_page', { id: added.id, folder: 'notes', title: 'Concurrent Fresh Note' })
+      createdPath = np.path
+    }
+    return out
+  }
+
+  const treeDuringRace = await w.ctx.run('tree', { id: added.id })
+  w.ctx.fs.readMany = origReadMany
+  assert.ok(mutatedMidBuild && createdPath, 'expected mid-build mutation to fire')
+  assert.ok(
+    treeDuringRace.pages.some((p) => p.path === createdPath),
+    `in-flight tree must reflect post-mutation index rather than stale build, got ${JSON.stringify(treeDuringRace.pages.map((p) => p.path))}`
+  )
+  const treeAfter = await w.ctx.run('tree', { id: added.id })
+  assert.ok(treeAfter.pages.some((p) => p.path === createdPath))
+
+  // I2: Standalone `kb-health` skill installation on a plain / twin@1 vault seeds `.claude/skills/process-inbox/topic-compiler.md`
+  const plainDir = npath.join(w.base, 'plain-kb-health-seed')
+  write(plainDir, 'notes/hello.md', '# Hello\n')
+  const plainRoot = nfs.realpathSync(plainDir)
+  w.folders.push(plainRoot)
+  const plainVault = await w.ctx.run('add', { root: plainRoot, name: 'Plain Vault', commit: false, anyway: true, wait: false })
+  await w.ctx.run('twin', { id: plainVault.id, op: 'add', skill: 'kb-health' })
+  assert.equal(nfs.existsSync(npath.join(plainRoot, '.claude/skills/kb-health/SKILL.md')), true)
+  assert.equal(nfs.existsSync(npath.join(plainRoot, '.claude/skills/kb-health/new-topic-page.md')), true)
+  assert.equal(
+    nfs.existsSync(npath.join(plainRoot, '.claude/skills/process-inbox/topic-compiler.md')),
+    true,
+    'standalone kb-health install seeds topic-compiler.md when absent'
+  )
+  for (const sk of ['twin', 'twin-capture', 'kb-health']) {
+    assert.ok(obs.STARTER_SKILL_FILES[sk].includes('.claude/skills/process-inbox/topic-compiler.md'))
+  }
+
+  // M2: Short <=3-char terms (`AI`) match `AI` / `AIs` without false-matching `aligned` or `plain` in `topicBehind`
+  const behind = obs.topicBehind([
+    { path: 'topics/ai-strategy.md', title: 'AI Strategy', as_of: '2026-11-01', covers: ['AI'], links: [] },
+    { path: 'notes/2026-11-10-false-pos.md', title: 'Plain baseline', date: '2026-11-10', summary: 'Aligned on sprint goals.', headings: [], tags: ['meeting'] },
+    { path: 'notes/2026-11-12-plural-hit.md', title: 'Agent review', date: '2026-11-12', summary: 'Evaluated enterprise AIs in production.', headings: [], tags: ['meeting'] },
+  ])
+  assert.equal(behind.length, 1)
+  assert.deepEqual(behind[0].behind.map((b) => b.path), ['notes/2026-11-12-plural-hit.md'])
+})

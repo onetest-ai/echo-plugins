@@ -4,7 +4,8 @@ import * as nfs from 'node:fs'
 import * as npath from 'node:path'
 import * as obs from '../../plugins/obsidian/main.js'
 import { knActionOf } from '../../plugins/obsidian/seam.js'
-import { world, read, write, hasGit, gitOut, PKG } from './world.mjs'
+import { world, call, read, write, exists, hasGit, gitOut, PKG } from './world.mjs'
+import { PEOPLE_THREADS, PEOPLE_CLIENTS, people } from './echo-data.mjs'
 
 const modelViewSrc = ['model.js', 'view.js']
   .map((f) => nfs.readFileSync(npath.join(PKG, f), 'utf8'))
@@ -848,4 +849,79 @@ test('I1, I2 & M2: invalidateIndex prevents stale in-flight build overwrite, kb-
   ])
   assert.equal(behind.length, 1)
   assert.deepEqual(behind[0].behind.map((b) => b.path), ['notes/2026-11-12-plural-hit.md'])
+})
+
+test('new_vault (twin@2) people_sync + new_page (index_row: true) + initial catch_up of armed calls index via kbIndexVault and keep Health at 100/100', async () => {
+  const ARMED_CALL = '2026-11-05_090012-armed-first-start'
+  const UNARMED_CALL = '2026-11-04_100000-unarmed-historical'
+  const extraStandalonePeople = [
+    ...people(),
+    { key: 'nina@acme.example', name: 'Nina Koval', email: 'nina@acme.example', places: [{ thread: 'pilot' }] },
+    { key: 'omar@acme.example', name: 'Omar Haddad', email: 'omar@acme.example', places: [{ thread: 'pilot' }] },
+  ]
+  const w = world({
+    git: hasGit,
+    calls: [
+      call(UNARMED_CALL, 'Historical Unarmed Sync', { threads: ['pilot'] }),
+      call(ARMED_CALL, 'Armed First Start Sync', { threads: ['pilot'] }),
+    ],
+    threads: PEOPLE_THREADS,
+    clients: PEOPLE_CLIENTS,
+    people: extraStandalonePeople,
+  })
+
+  const v = await w.vault('Fresh Twin V2', { git: hasGit, minutes: 'ask' })
+  await w.ctx.run('set_default_vault', { id: v.id })
+
+  // 1. `people_sync` on Twin v2 updates `knowledge/people/INDEX.md`, `knowledge/INDEX.md`, and `knowledge/LOG.md` via kbIndexVault
+  const ps = await w.ctx.run('people_sync', { id: v.id })
+  assert.ok(ps.added >= 4, `expected >= 4 person pages added, got ${ps.added}`)
+  assert.equal(ps.index, 'added')
+  const peopleIdx = read(v.root, 'knowledge/people/INDEX.md')
+  assert.match(peopleIdx, /\[Nina Koval\]\(Nina%20Koval\.md\)/)
+  assert.match(peopleIdx, /\[Omar Haddad\]\(Omar%20Haddad\.md\)/)
+  const logAfterPeople = read(v.root, 'knowledge/LOG.md')
+  const peopleSummaryLines = logAfterPeople.split('\n').filter((l) => l.includes('· people · knowledge/people/'))
+  assert.equal(peopleSummaryLines.length, 1, `expected exactly one people summary log line, got: ${logAfterPeople}`)
+
+  const hAfterPeople = await w.ctx.run('health', { id: v.id })
+  assert.deepEqual(
+    hAfterPeople.findings.filter((f) => f.kind === 'not_in_index' || f.kind === 'isolated'),
+    [],
+    `unexpected not_in_index/isolated after people_sync: ${JSON.stringify(hAfterPeople.findings)}`
+  )
+  assert.equal(hAfterPeople.score.total, 100)
+
+  // Second `people_sync` when unchanged is clean and keeps 100/100
+  const ps2 = await w.ctx.run('people_sync', { id: v.id })
+  assert.equal(ps2.added, 0)
+  assert.equal(ps2.changed, 0)
+
+  // 2. `new_page` with `index_row: true` on Twin v2 indexes into both standard (`topics`) and custom (`ideas`) folders via kbIndexVault
+  const np1 = await w.ctx.run('new_page', { id: v.id, folder: 'topics', title: 'Platform Blueprint', index_row: true })
+  assert.equal(np1.path, 'topics/platform-blueprint.md')
+  assert.equal(np1.index, 'added')
+  assert.match(read(v.root, 'knowledge/topics/INDEX.md'), /\[Platform Blueprint\]\(platform-blueprint\.md\)/)
+
+  const np2 = await w.ctx.run('new_page', { id: v.id, folder: 'ideas', title: 'Edge Caching', index_row: true })
+  assert.equal(np2.path, 'ideas/edge-caching.md')
+  assert.equal(np2.index, 'added')
+  assert.match(read(v.root, 'knowledge/ideas/INDEX.md'), /\[Edge Caching\]\(edge-caching\.md\)/)
+
+  const hAfterNewPage = await w.ctx.run('health', { id: v.id })
+  assert.deepEqual(hAfterNewPage.findings, [], `expected 0 findings after new_page, got ${JSON.stringify(hAfterNewPage.findings)}`)
+  assert.equal(hAfterNewPage.score.total, 100)
+
+  // 3. Very first `catch_up` (`seen.json` absent -> `first: true`) honours explicitly armed `queued-calls.json` without sweeping historical calls
+  await w.ctx.run('queue_call', { call: ARMED_CALL, vaultId: v.id, transcriptMode: 'none' })
+  const cu = await w.ctx.run('catch_up', {})
+  assert.equal(cu.first, true)
+  assert.equal(cu.ok, true)
+  assert.equal(exists(v.root, 'knowledge/notes/2026-11-05-armed-first-start-sync.md'), true, 'armed call saved during initial catch_up')
+  assert.equal(exists(v.root, 'knowledge/notes/2026-11-05-historical-unarmed-sync.md'), false, 'unarmed historical call NOT swept on first start')
+  assert.equal((await w.ctx.run('call_knowledge', { call: { name: ARMED_CALL, notes: true } })).queued, null, 'armed entry cleared after save')
+
+  const hFinal = await w.ctx.run('health', { id: v.id })
+  assert.deepEqual(hFinal.findings, [])
+  assert.equal(hFinal.score.total, 100)
 })

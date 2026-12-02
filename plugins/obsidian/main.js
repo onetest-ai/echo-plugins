@@ -5902,8 +5902,9 @@ export function apply(ctx) {
       text = `---\ntitle: ${yamlScalar(name)}\ndate: ${ymd(now)}\ntags: []\nsource: \nsummary: ""\n---\n\n# ${name}\n`
     }
     // The index by its real name too (git's and the commit's paths are real ones).
+    const twinV2 = isTwinV2Now(v)
     const index = (() => { const i = vaultPath(v, 'index'); if (!i) return null; const st = statSafe(v, i); return st && st.kind === 'file' && st.real != null ? st.real : null })()
-    const dirty = v.commit ? await dirtyOf(v, index ? [rel, index] : [rel]) : CLEAN
+    const dirty = v.commit ? await dirtyOf(v, !twinV2 && index ? [rel, index] : [rel]) : { paths: new Set(), why: null }
     try { ctx.fs.write(v.root, rel, text, { createNew: true }) } catch (e) {
       if (/is there already/.test(String(e && e.message))) throw new Error(`${page} already exists`)
       throw e
@@ -5912,7 +5913,24 @@ export function apply(ctx) {
     const written = [rel]
     let row = null
     if (index_row) {
-      if (!index) row = 'skipped: the vault has no index'
+      if (twinV2) {
+        const kbRes = await kbIndexVault(ctx, v, null, {
+          today: ymd(now),
+          cleanPaths: new Set(written.filter((p) => !dirty.paths.has(p))),
+          dirtyCheck: async (rels) => {
+            if (!v.commit || !rels.length) return CLEAN
+            const d = absorbPending(v, await dirtyOf(v, rels))
+            for (const p of d.paths) dirty.paths.add(p)
+            if (d.why && !dirty.why) dirty.why = d.why
+            return d
+          },
+        })
+        for (const p of kbRes.written) if (!written.includes(p)) written.push(p)
+        row = kbRes.written.length ? 'added' : 'listed'
+        invalidateIndex(v.id)
+        try { ctx.store.remove(ixPath(v.id)) } catch { /* none */ }
+        healthHeld.delete(v.id)
+      } else if (!index) row = 'skipped: the vault has no index'
       else {
         const ist = statSafe(v, index, { sha: true })
         const itext = ist && ist.kind === 'file' && ist.real != null ? readPage(v, index, ist) : null
@@ -7924,9 +7942,10 @@ export function apply(ctx) {
       const keys = raw === null ? [] : personConflicts(raw, propsOf(p, threads))
       if (keys.length || !o.recreate) { out.theirs.push({ key: p.key, path: pl.rel, name: oneLine(p.name || p.key), keys }); plan.delete(p.key) }
     }
+    const twinV2 = isTwinV2Now(v)
     const indexRel = (() => { const i = vaultPath(v, 'index'); if (!i) return null; const st = statSafe(v, i); return st && st.kind === 'file' && st.real != null ? st.real : null })()
     const logRel = logOf(v)
-    const cands = [...[...plan.values()].map((x) => x.rel), indexRel, logRel].filter((p) => p && !(o.checked && o.checked.has(p)))
+    const cands = [...[...plan.values()].map((x) => x.rel), ...(twinV2 ? [] : [indexRel, logRel])].filter((p) => p && !(o.checked && o.checked.has(p)))
     const dirty = v.commit && plan.size + owed.length && cands.length ? await dirtyOf(v, cands) : { paths: new Set(), why: null }
     absorbPending(v, dirty)
     if (o.batch && dirty.paths.size) for (const [p, it] of o.batch) if (dirty.paths.has(p) && it.sha && (statSafe(v, p, { sha: true }) || {}).sha === it.sha) dirty.paths.delete(p)
@@ -7968,31 +7987,66 @@ export function apply(ctx) {
     // The new and adopted pages' rows (and any a stopped run owed): the index read once, written once over what was read.
     // Rows owed until they are in, unless the vault can't take them at all (no index, no table for them).
     let settled = []
-    if (toIndex.length) {
-      if (!indexRel) { out.index = 'skipped: the vault has no index'; settled = toIndex }
-      else {
-        const ist = statSafe(v, indexRel, { sha: true })
-        const itext = ist && ist.kind === 'file' && ist.real != null ? readPage(v, indexRel, ist) : null
-        if (!itext || !itext.utf8) out.index = 'skipped: the index can\'t be read'
+    if (twinV2) {
+      const nChanged = out.added + out.changed + out.adopted
+      if (o.later || o.commit === 'with') {
+        settled = toIndex
+        if (toIndex.length) out.index = 'added'
+      } else if (toIndex.length || nChanged) {
+        const logEntry = nChanged
+          ? `${today()} · people · ${logText(dir)}/ · ${nChanged} person page${nChanged === 1 ? '' : 's'} from Echo (${out.added} new, ${out.changed + out.adopted} changed)`
+          : null
+        const kbRes = await kbIndexVault(ctx, v, null, {
+          logEntry,
+          today: today(),
+          cleanPaths: new Set(out.written.filter((p) => !dirty.paths.has(p))),
+          dirtyCheck: async (rels) => {
+            if (!v.commit || o.commit === 'off' || !rels.length) return CLEAN
+            const d = absorbPending(v, await dirtyOf(v, rels))
+            if (o.batch && d.paths.size) {
+              for (const [p, it] of o.batch) {
+                if (d.paths.has(p) && it.sha && (statSafe(v, p, { sha: true }) || {}).sha === it.sha) d.paths.delete(p)
+              }
+            }
+            for (const p of d.paths) dirty.paths.add(p)
+            if (d.why && !dirty.why) dirty.why = d.why
+            return d
+          },
+        })
+        for (const p of kbRes.written) if (!out.written.includes(p)) out.written.push(p)
+        out.index = kbRes.written.length ? 'added' : 'listed'
+        settled = toIndex
+        invalidateIndex(v.id)
+        try { ctx.store.remove(ixPath(v.id)) } catch { /* none */ }
+        healthHeld.delete(v.id)
+      }
+    } else {
+      if (toIndex.length) {
+        if (!indexRel) { out.index = 'skipped: the vault has no index'; settled = toIndex }
         else {
-          const got = catalogInsertMany(itext.text, relativeTo(indexRel, dir), toIndex.map((a) => ({ note: relativeTo(indexRel, a.rel), desc: personRowDesc(a.p) })), today(), today())
-          if (got.already) { out.index = 'listed'; settled = toIndex }
-          else if (got.error) { out.index = `skipped: ${got.error}`; settled = toIndex }
+          const ist = statSafe(v, indexRel, { sha: true })
+          const itext = ist && ist.kind === 'file' && ist.real != null ? readPage(v, indexRel, ist) : null
+          if (!itext || !itext.utf8) out.index = 'skipped: the index can\'t be read'
           else {
-            try { ctx.fs.write(v.root, indexRel, withLineEndings(itext.text, got.text), { ifSha: itext.sha }); out.written.push(indexRel); out.index = 'added'; settled = toIndex } catch (e) { out.index = `skipped: ${errText(e)}` }
+            const got = catalogInsertMany(itext.text, relativeTo(indexRel, dir), toIndex.map((a) => ({ note: relativeTo(indexRel, a.rel), desc: personRowDesc(a.p) })), today(), today())
+            if (got.already) { out.index = 'listed'; settled = toIndex }
+            else if (got.error) { out.index = `skipped: ${got.error}`; settled = toIndex }
+            else {
+              try { ctx.fs.write(v.root, indexRel, withLineEndings(itext.text, got.text), { ifSha: itext.sha }); out.written.push(indexRel); out.index = 'added'; settled = toIndex } catch (e) { out.index = `skipped: ${errText(e)}` }
+            }
           }
         }
       }
-    }
-    if (out.written.length && !o.later) invalidateIndex(v.id)
-    // One line in the vault's log for the batch.
-    if (out.added + out.changed + out.adopted && logRel) {
-      const lst = statSafe(v, logRel)
-      if (lst && lst.kind === 'file' && lst.real != null) {
-        const old = readSafe(v, logRel, 4 << 20)
-        const n = out.added + out.changed + out.adopted
-        const line = `- ${today()} · people · ${logText(dir)}/ · ${n} person page${n === 1 ? '' : 's'} from Echo (${out.added} new, ${out.changed + out.adopted} changed)`
-        try { ctx.fs.append(v.root, logRel, `${old && old !== '' && !old.endsWith('\n') ? '\n' : ''}${line}`); out.written.push(logRel) } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
+      if (out.written.length && !o.later) invalidateIndex(v.id)
+      // One line in the vault's log for the batch.
+      if (out.added + out.changed + out.adopted && logRel) {
+        const lst = statSafe(v, logRel)
+        if (lst && lst.kind === 'file' && lst.real != null) {
+          const old = readSafe(v, logRel, 4 << 20)
+          const n = out.added + out.changed + out.adopted
+          const line = `- ${today()} · people · ${logText(dir)}/ · ${n} person page${n === 1 ? '' : 's'} from Echo (${out.added} new, ${out.changed + out.adopted} changed)`
+          try { ctx.fs.append(v.root, logRel, `${old && old !== '' && !old.endsWith('\n') ? '\n' : ''}${line}`); out.written.push(logRel) } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
+        }
       }
     }
     if (o.commit === 'now') {
@@ -8713,7 +8767,31 @@ export function apply(ctx) {
     if (!load().length) return { first: false, ok: false }
     const seen = readJson('seen.json', null)
     const day = today()
-    if (!seen || typeof seen.since !== 'string') { ctx.store.write('seen.json', JSON.stringify({ since: day })); return { first: true, ok: true } }
+    if (!seen || typeof seen.since !== 'string') {
+      const qMap = readQueuedCalls()
+      const armed = Object.values(qMap).filter((e) => e && typeof e === 'object' && e.mode === 'arm' && Array.isArray(e.vaultIds) && e.vaultIds.length > 0)
+      if (armed.length) {
+        let sinceDay = day
+        for (const e of armed) {
+          if (typeof e.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.date < sinceDay) sinceDay = e.date
+          for (const a of e.aliases || []) {
+            const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(a || ''))
+            if (m && m[1] < sinceDay) sinceDay = m[1]
+          }
+        }
+        try {
+          for (const c of ctx.echo.read('calls', { since: sinceDay, limit: 100 }) || []) {
+            if (!c.minutes) continue
+            const qHit = findQueuedCall({ ...c, call: c.id }, qMap)
+            if (qHit && qHit.entry.mode === 'arm' && Array.isArray(qHit.entry.vaultIds) && qHit.entry.vaultIds.length) {
+              await onMinutes({ ...c, call: c.id }, { catchUp: true })
+            }
+          }
+        } catch (e) { ctx.log(`catch-up of armed calls: ${errText(e)}`) }
+      }
+      ctx.store.write('seen.json', JSON.stringify({ since: day }))
+      return { first: true, ok: true }
+    }
     let ok = true
     try {
       for (const c of ctx.echo.read('calls', { since: seen.since, limit: 500 }) || []) if (c.minutes) await onMinutes({ ...c, call: c.id }, { catchUp: true })

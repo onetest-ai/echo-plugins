@@ -93,7 +93,8 @@ reading commands but `rename_plan` are there too, also in a run that only reads.
 - Connecting, reading again, correcting a vault's description, whom it is for, removing it, browsing its pages and
   graph: the Knowledge activity (⌘K "Connect a folder…"), the vault's Settings tab.
 - Where a thread's or client's calls go: its Profile → Knowledge vault.
-- A vault's skills (`.claude/skills/`: `twin`, `process-inbox`): its Settings → Skills; `/twin` for every Claude Code
-  session is added there on the user's click (Install), never by you.
+- A vault's skills (`.claude/skills/`: `twin`, `twin-capture`, `kb-health`, `process-inbox`): its Settings → Skills;
+  `/twin`, `/twin-capture` and `/kb-health` for every Claude Code session are added there on the user's click
+  (Install), never by you.
 - A web page as a source: Ingest → Add a source → A web page. Sites it reads without asking: Settings → Knowledge
   (Sites Knowledge reads pages from, under the vaults).

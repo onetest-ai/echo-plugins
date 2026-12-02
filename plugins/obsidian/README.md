@@ -94,14 +94,20 @@ with it and what to leave alone. You correct the description, and from then on C
   mail of a vault's threads are queued by its rule (`ingest.calls`, `ingest.mail`: off, add, prepare) with nothing
   written into the vault; preparing a batch (`prepare_sources`, and each Ingest run first) writes them, reading a
   mail's own text only then.
-- **A new vault from the twin preset** (`new_vault`): the structure of a personal knowledge twin — rules for agents, an
-  index with a table per section, tags and terms, a profile to fill, templates, its `.gitignore` and its skills
-  (`/twin` to find, answer and remember; `/process-inbox` for Ingest) — in a new or empty folder, in git when you like.
+- **A new vault from the twin preset** (`new_vault`): the structure of a personal knowledge twin (`twin@2`) — rules for
+  agents (`AGENTS.md`, `CLAUDE.md`, `knowledge/GUIDE.md`), generated indexes (`knowledge/INDEX.md` and per-folder
+  `INDEX.md`), `DECISIONS.md` and `OPEN_QUESTIONS.md` registers, `LOG.md`, tags and terms, a profile to fill,
+  templates (`meeting-note.md`, `topic-page.md`, `page.md`), its `.gitignore` (tracking text sources in `raw_inbox/`
+  while ignoring heavy binaries) and its skills (`/twin` to find, answer and remember; `/twin-capture` to capture
+  session knowledge with a verbatim raw source; `/kb-health` to audit behind topics, topic candidates and
+  contradictions; `/process-inbox` with `meeting-note-writer` and `topic-compiler` for Ingest) — in a new or empty
+  folder, in git when you like.
   Each skill is Markdown that runs nothing (Echo checks it); Obsidian's settings for `knowledge/` come too
   (`knowledge/.obsidian/app.json`, `templates.json`: relative Markdown links, the templates folder). The plugin's setting
   "Where the twin preset puts its twin skill": the vault (its own `.claude/skills`), or global — your own Claude Code
   (`~/.claude/skills`), for every session: Knowledge shows you the skill first and adds it only when you click
-  Install; Update and Remove are in the vault's Settings → Skills, and Echo never touches a skill it didn't add.
+  Install; `/twin`, `/twin-capture` and `/kb-health` can each be added, updated or removed in the vault's Settings →
+  Skills, and Echo never touches a skill it didn't add.
   A vault without `process-inbox` gets the starter's on your word (Ingest → Add the starter's process-inbox).
 - **Tags through Echo's dictionary** — a tag your Echo dictionary (Settings → Vocabulary) knows by another name (`#akme` for Acme Corp) is
   written as that name in what Echo proposes: an Ingest run's pages (said on the change), an AI check's fix, and

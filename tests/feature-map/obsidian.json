@@ -256,7 +256,7 @@
   },
   {
    "id": "F-OB-49",
-   "title": "The twin preset: a new vault in a new or empty folder from #677's 23 files (shipped in the plugin), name, owner and day filled in, its .gitignore, .claude/skills (twin, process-inbox — Markdown Echo checks runs nothing) and Obsidian's settings for knowledge/ (knowledge/.obsidian/*.json, Echo #781) written too, git init and one first commit of them all when asked, registered as twin@1 with commits on; anything an Echo refuses left out and said; the setting \"global\" keeps the twin skill out of the vault and offers it for the user's own Claude Code",
+   "title": "The twin preset: a new vault in a new or empty folder from the 32 Compiled Twin v2 files (shipped in the plugin), name, owner and day filled in, its .gitignore (tracking raw_inbox text sources while ignoring binaries), .claude/skills (twin, twin-capture, kb-health, process-inbox and companion prompts — Markdown Echo checks runs nothing), INDEX.md, GUIDE.md, LOG.md, registers/ and Obsidian's settings for knowledge/ (knowledge/.obsidian/*.json, Echo #781) written too, git init and one first commit of them all when asked, registered as twin@2 with commits on; anything an Echo refuses left out and said; the setting \"global\" keeps the twin skill out of the vault and offers it for the user's own Claude Code",
    "priority": "high",
    "check": "agent"
   },
@@ -346,7 +346,7 @@
   },
   {
    "id": "F-OB-64",
-   "title": "The twin skill for every Claude Code session: the vault's Settings → Skills (or a new twin vault when the setting says global) shows the skill first, its paths absolute to the vault, and adds it to the user's own Claude Code only on their click (Install; Update…, Remove), never over a skill that is there already and not the plugin's, on test data only in the test's own Claude Code folder",
+   "title": "The twin skills (/twin, /twin-capture, /kb-health) for every Claude Code session: the vault's Settings → Skills (or a new twin vault when the setting says global) shows the skill first, its paths absolute to the vault, and adds it to the user's own Claude Code only on their click (Install; Update…, Remove), never over a skill that is there already and not the plugin's, on test data only in the test's own Claude Code folder",
    "priority": "high",
    "check": "agent"
   },

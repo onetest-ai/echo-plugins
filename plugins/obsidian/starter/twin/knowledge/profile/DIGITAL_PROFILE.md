@@ -1,15 +1,16 @@
 ---
 title: Digital profile — {{vault.owner}}
 date: {{vault.date}}
+summary: "Identity, role, expertise, standing positions and communication style for {{vault.owner}}."
 tags: [reference]
+hub: true
 source: the owner
-summary: "Who {{vault.owner}} is, what they work on, what they believe and how they write. Read first when answering as or about them."
 ---
 
 # Digital profile — {{vault.owner}}
 
-> Only facts the owner wrote or a processed source supports. Each later addition names its source:
-> `*[source: knowledge/notes/2026-11-05-….md]*`. A section still marked _To be populated_ is a gap, not a fact.
+> Only facts {{vault.owner}} wrote or a processed source supports. Each later addition names its source:
+> `*[source: notes/YYYY-MM-DD-slug.md]*`. Sections marked _To be populated_ are open gaps, never guessed.
 
 ## Identity
 
@@ -29,10 +30,10 @@ _To be populated_
 
 _To be populated_
 
-## How I communicate
+## Communication style
 
-_To be populated — tone, length, language, phrases I use, what I avoid._
+_To be populated — tone, length, preferred structure, languages, phrases to use and avoid._
 
-## People I work with
+## Key relationships
 
-_To be populated — or link their pages in `clients/` and `activities/`._
+_To be populated — link pages in [people/](../people/INDEX.md), [clients/](../clients/INDEX.md) and [activities/](../activities/INDEX.md) as they grow._

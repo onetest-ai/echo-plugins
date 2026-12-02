@@ -1,9 +1,30 @@
 # Written as .gitignore in a new vault.
 .DS_Store
 Thumbs.db
-# Obsidian's per-device state (the vault settings themselves are kept)
+
+# Obsidian per-device state (vault settings app.json and templates.json are kept)
 knowledge/.obsidian/workspace*.json
 knowledge/.obsidian/cache
 knowledge/.trash/
+
 # Converters' scratch space
 .staging/
+__pycache__/
+*.pyc
+.venv/
+
+# Raw sources: text transcripts and documents' text are versioned; audio, video and binary files stay local
+raw_inbox/**
+!raw_inbox/**/
+!raw_inbox/**/*.vtt
+!raw_inbox/**/*.txt
+!raw_inbox/**/*.md
+!raw_inbox/**/*.json
+!raw_inbox/**/.gitkeep
+
+# Claude Code: version skills and commands; keep local settings and scratch out of git
+.claude/*
+!.claude/skills/
+!.claude/commands/
+.claude/**/.cc-writes
+.claude/**/*.zip

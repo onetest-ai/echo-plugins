@@ -868,8 +868,24 @@ export async function createKnowledge(ctx, hooks = {}) {
     const skills = (x.skills || []).filter((k) => k.kind !== 'agents')
     const agents = (x.skills || []).filter((k) => k.kind === 'agents')
     const skillRow = (k) => row(`${esc(k.name)} <span class="tag">${k.kind === 'command' ? '.claude/commands' : '.claude/skills'}</span>`, k.description ? `<span class="kn-clamp" title="${esc(k.description)}">${esc(k.description)}</span>` : 'no description', `<button class="btn sm" data-kn="run-skill" data-name="${esc(k.name)}" title="Claude Code opens in this vault; /${esc(k.name)} is copied to paste there">Run in Claude</button>${toPage(k.path) ? `<button class="btn ghost sm" data-kn="open-tab" data-path="${esc(toPage(k.path))}">Open</button>` : ''}`)
-    const twinRow = x.has_twin || x.global_twin || x.twin_made ? row(`Use /twin from any Claude Code session${x.global_twin ? ` <span class="tag ok">installed as /${esc(x.global_twin)}</span>` : ''}`, x.global_twin ? `In <code>~/.claude/skills/${esc(x.global_twin)}/</code> — your own Claude Code. Sessions on other AI profiles don't see it.` : `A copy of this vault's twin skill with its paths, in <code>~/.claude/skills/${esc(x.global_twin_name)}/</code> — shown first, yours to remove.`, x.global_twin ? `<button class="btn sm" data-kn="twin-global-ask">Update…</button><button class="btn ghost sm" data-kn="twin-remove">Remove</button>` : `<button class="btn sm" data-kn="twin-global-ask">Install…</button>`)
-      : row('twin <span class="tag acc">Echo starter</span>', 'Find, answer and remember — not in this vault. Adds <code>.claude/skills/twin/SKILL.md</code>; nothing else changes.', `<button class="btn sm" data-kn="twin-add"${s.busy.twin ? ' disabled' : ''}>Add…</button>`)
+    const starterBlurb = {
+      twin: 'Find, answer and remember — not in this vault. Adds <code>.claude/skills/twin/SKILL.md</code>; nothing else changes.',
+      'twin-capture': 'Save knowledge from any conversation with its raw source — not in this vault. Adds <code>.claude/skills/twin-capture/SKILL.md</code>; nothing else changes.',
+      'kb-health': 'Audit behind topic pages, topic candidates and contradictions — not in this vault. Adds <code>.claude/skills/kb-health/</code>; nothing else changes.',
+    }
+    const twinEntries = Array.isArray(x.twin_skills) && x.twin_skills.length
+      ? x.twin_skills
+      : [{ skill: 'twin', has_in_vault: !!x.has_twin, global_name: x.global_twin || null, default_global_name: x.global_twin_name || '' }]
+    const twinRow = twinEntries.map((tk) => {
+      const sk = tk.skill
+      const gName = tk.global_name
+      const defName = tk.default_global_name || (sk === 'twin' ? x.global_twin_name : sk) || sk
+      const label = sk === 'twin' ? 'twin skill' : `${sk} skill`
+      const canGlobal = tk.has_in_vault || !!gName || (sk === 'twin' && !!x.twin_made)
+      return canGlobal
+        ? row(`Use /${esc(sk)} from any Claude Code session${gName ? ` <span class="tag ok">installed as /${esc(gName)}</span>` : ''}`, gName ? `In <code>~/.claude/skills/${esc(gName)}/</code> — your own Claude Code. Sessions on other AI profiles don't see it.` : `A copy of this vault's ${esc(label)} with its paths, in <code>~/.claude/skills/${esc(defName)}/</code> — shown first, yours to remove.`, gName ? `<button class="btn sm" data-kn="twin-global-ask" data-skill="${esc(sk)}">Update…</button><button class="btn ghost sm" data-kn="twin-remove" data-skill="${esc(sk)}">Remove</button>` : `<button class="btn sm" data-kn="twin-global-ask" data-skill="${esc(sk)}">Install…</button>`)
+        : row(`${esc(sk)} <span class="tag acc">Echo starter</span>`, starterBlurb[sk] || starterBlurb.twin, `<button class="btn sm" data-kn="twin-add" data-skill="${esc(sk)}"${s.busy.twin ? ' disabled' : ''}>Add…</button>`)
+    }).join('')
     const g = v.git
     const profiles = (typeof ai === 'function' ? ai().profiles : []) || []
     // Settings → Ingest (K15-03): the vault's skill, or the one Echo finds; Ask's Research (D39).
@@ -1638,7 +1654,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   function skillSheet() {
     const x = st().sheet, d = ing().data || {}, busy = st().busy.ingskill
-    const body = `<p>The twin starter's skill for an inbox: it turns each source into pages, index rows and log lines. Echo writes only <code>.claude/skills/process-inbox/SKILL.md</code>.</p><pre class="kn-skill-text selectable">${esc(d.starter_skill || '')}</pre>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
+    const body = `<p>The twin starter's skill for an inbox: it turns each source into curated pages, topic updates, index entries and registers. Echo writes <code>.claude/skills/process-inbox/</code> (<code>SKILL.md</code> and its companion prompts).</p><pre class="kn-skill-text selectable">${esc(d.starter_skill || '')}</pre>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
     return sheet('Add the starter\'s process-inbox', body, `<span class="grow"></span><button class="btn ghost" id="kn-skill-cancel" data-kn="sheet-close">Cancel</button><button class="btn primary" id="kn-skill-go" data-kn="ing-skill-go"${busy ? ' disabled' : ''}>${busy ? 'Adding…' : 'Add process-inbox'}</button>`, IC.bolt)
   }
   /** *Edit* (K15-08): the change's whole proposed text in an editor; the user's text replaces the run's. */
@@ -1915,19 +1931,19 @@ export async function createKnowledge(ctx, hooks = {}) {
     const slug = String(x.name || 'my-twin').toLowerCase().replace(/[^\p{Alphabetic}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'vault'
     const folder = x.picked ? x.picked.path : 'no folder yet'
     const tree = `my-vault/
-├── AGENTS.md · CLAUDE.md      <em>the rules: structure, page format, index, tags</em>
+├── AGENTS.md · CLAUDE.md      <em>the rules: retrieval order, contract, tags</em>
 ├── README.md                  <em>getting started</em>
-├── log.md                     <em>what changed, one line each</em>
-├── raw_inbox/                 <em>sources, never edited</em>
+├── raw_inbox/                 <em>verbatim sources, never edited</em>
 ├── .claude/skills/
-│   ├── twin/                  <em>/twin — find, answer, remember</em>
-│   └── process-inbox/         <em>/process-inbox — sources → pages</em>
+│   ├── twin/ · twin-capture/  <em>/twin & /twin-capture — ask & capture</em>
+│   └── kb-health/ · process-inbox/  <em>/kb-health & /process-inbox</em>
 └── knowledge/                 <em>the pages · Obsidian opens this</em>
-    ├── CATALOG.md             <em>the index, a table per section</em>
+    ├── INDEX.md · GUIDE.md · LOG.md
+    ├── registers/             <em>DECISIONS.md, OPEN_QUESTIONS.md</em>
     ├── TAG_TAXONOMY.md · TERMS_TAXONOMY.md
     ├── profile/DIGITAL_PROFILE.md   <em>who you are — yours to fill</em>
-    ├── topics/ clients/ activities/ notes/ media/ action-items/
-    └── templates/             <em>meeting note, page</em>`.replace('my-vault', esc(x.picked ? (x.picked.name || 'vault') : slug))
+    ├── topics/ clients/ people/ activities/ notes/ media/
+    └── templates/             <em>meeting note, topic page, page</em>`.replace('my-vault', esc(x.picked ? (x.picked.name || 'vault') : slug))
     const noGit = !d.git
     const body = `<div class="kn-field"><span>Name</span><input class="search kn-in" id="kn-name" value="${esc(x.name || '')}" placeholder="My twin" aria-label="The vault's name"></div>
       <div class="kn-field"><span>Folder</span><div class="kn-inline"><span class="kn-path" title="${esc(folder)}"><code><bdi>${esc(short(folder))}</bdi></code></span><button class="btn" data-kn="pick-new"${x.picking ? ' disabled' : ''}>${x.picking ? 'Choosing…' : 'Pick or make a folder…'}</button></div></div>
@@ -1938,7 +1954,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       <p class="note-line">${IC.info}<span>Your name, from Settings → About me, goes into the profile and the README. Nothing else is yours yet.</span></p>
       ${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
     const blocked = x.picked && (!x.picked.empty || x.picked.refused)
-    const foot = `<span class="set-sub grow">24 files in a new folder.</span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="new-go"${blocked || s.busy.new ? ' disabled' : ''}>${s.busy.new ? 'Creating…' : 'Create'}</button>`
+    const foot = `<span class="set-sub grow">32 files in a new folder.</span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="new-go"${blocked || s.busy.new ? ' disabled' : ''}>${s.busy.new ? 'Creating…' : 'Create'}</button>`
     return sheet('Start a new vault', body, foot, IC.plus)
   }
   function newPageSheet() {
@@ -1967,50 +1983,58 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   function twinSheet() {
     const s = st(), x = s.sheet, v = vault()
+    const sk = x.skill || 'twin'
     const t = x.text
     const name = esc(x.name || (t && t.name) || '')
     const body = `<div class="kn-field"><span>Name</span><span class="kn-inline"><code class="kn-dim">~/.claude/skills/</code><input class="search kn-in sm" id="kn-twin-name" value="${name}" aria-label="The skill's name" spellcheck="false"><code class="kn-dim">/SKILL.md</code></span></div>
-      <p class="set-sub">${t && t.own ? 'This vault\'s own <code>twin</code> skill' : 'Echo\'s starter <code>twin</code> skill'}, its paths made absolute to the vault, so <code>/${name}</code> works in any folder. Read it before you install it: every Claude Code session of yours will be able to use it.</p>
+      <p class="set-sub">${t && t.own ? `This vault's own <code>${esc(sk)}</code> skill` : `Echo's starter <code>${esc(sk)}</code> skill`}, its paths made absolute to the vault, so <code>/${name}</code> works in any folder. Read it before you install it: every Claude Code session of yours will be able to use it.</p>
       ${t && t.taken_by ? `<p class="error">/${esc(t.name)} is ${esc(t.taken_by)}'s twin skill already: choose another name.</p>` : ''}${t && t.installed && t.installed !== t.name ? `<p class="set-sub">Installed now as /${esc(t.installed)}: Install takes that one out and adds /${esc(t.name)}.</p>` : ''}
       ${!t ? '<div class="skeleton"><i></i><i></i></div>' : `<pre class="kn-rowpre kn-twin-text" tabindex="0" aria-label="The file Echo writes">${esc(t.text)}</pre>`}
       ${v && v.profile !== 'system' ? `<div class="kn-warn">${IC.warn}<span><b>This vault is read on ${esc(profName(v.profile))}.</b> From your own Claude Code the skill reads it with that Claude Code's own account and settings, not this profile's.</span></div>` : ''}
       <p class="set-sub">It goes into your own Claude Code (<code>~/.claude</code>); sessions on other AI profiles don't see it. Remove takes out only Echo's copy.</p>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
-    return sheet('Use /twin from any Claude Code session', body, `<span class="grow"></span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="twin-global"${t && !t.taken_by ? '' : ' disabled'}>Install</button>`, IC.ask)
+    return sheet(`Use /${esc(sk)} from any Claude Code session`, body, `<span class="grow"></span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="twin-global"${t && !t.taken_by ? '' : ' disabled'}>Install</button>`, IC.ask)
   }
-  /** The twin skill into the user's own Claude Code (Echo #776 `ctx.claude.installSkill`, `uses.skills`): on this click,
-   *  before anything else is awaited (Echo takes it only while the click is fresh); the text the sheet showed, or the
-   *  one Settings would show (Update). Echo never writes over a skill that isn't the plugin's own. */
-  // The click's work is model.js's (`knTwinInstall`, `knTwinRemove`): the host reserves the name first, the new skill
-  // goes in before the old one comes out.
+  /** A Twin skill (`twin`, `twin-capture`, `kb-health`) into the user's own Claude Code (Echo #776 `ctx.claude.installSkill`):
+   *  on this click, before anything else is awaited; Echo never writes over a skill that isn't the plugin's own. */
   async function twinGlobal(v) {
     const s = st(), x = s.sheet && s.sheet.kind === 'twin' ? s.sheet : null
+    const sk = (x && x.skill) || 'twin'
     const say2 = (m) => { if (x && st().sheet === x) { x.error = m; render() } else say(m) }
     if (!ctx.claude || typeof ctx.claude.installSkill !== 'function') return say2('This Echo can\'t add a skill to your own Claude Code.')
     const t = x && x.text
     const name = (x && x.name) || (t && t.name) || ''
     // Only the text the sheet shows, as it shows it (its name typed since: read again first).
     if (!t || t.name !== name) return say2('Wait for the skill\'s text to show, then Install.')
+    const curGlobal = (() => {
+      const list = s.settings && Array.isArray(s.settings.twin_skills) ? s.settings.twin_skills : []
+      const hit = list.find((it) => it.skill === sk)
+      return hit ? hit.global_name : (sk === 'twin' && s.settings ? s.settings.global_twin : null)
+    })()
     let r
-    try { r = await knTwinInstall({ claude: ctx.claude, call, vault: v.id, name, text: t.text, old: (s.settings && s.settings.global_twin) || null, reservedAt: t.reserved_at }) } catch (err) { if (err.again) t.reserved_at = Date.now(); return say2(String(err.message || err)) }
+    try { r = await knTwinInstall({ claude: ctx.claude, call, vault: v.id, skill: sk, name, text: t.text, old: curGlobal || null, reservedAt: t.reserved_at }) } catch (err) { if (err.again) t.reserved_at = Date.now(); return say2(String(err.message || err)) }
     if (x && st().sheet === x) s.sheet = null
     await loadSettings(); render()
     const oldNote = r.old && r.old.error ? ` /${r.old.name} is still there: ${r.old.error}.` : r.old ? ` /${r.old.name} is out.` : ''
     done(`/${name} is in your Claude Code: ~/.claude/skills/${name}/SKILL.md.${oldNote}`)
   }
-  async function twinRemove(v) {
-    const name = st().settings && st().settings.global_twin
+  async function twinRemove(v, sk = 'twin') {
+    const list = (st().settings && Array.isArray(st().settings.twin_skills)) ? st().settings.twin_skills : []
+    const hit = list.find((it) => it.skill === sk)
+    const name = hit ? hit.global_name : (sk === 'twin' && st().settings ? st().settings.global_twin : null)
     if (!name) return
     if (!ctx.claude || typeof ctx.claude.removeSkill !== 'function') return say('This Echo can\'t change your own Claude Code\'s skills.')
     let r
-    try { r = await knTwinRemove({ claude: ctx.claude, call, vault: v.id, name }) } catch (err) { return say(String(err.message || err)) }
+    try { r = await knTwinRemove({ claude: ctx.claude, call, vault: v.id, skill: sk, name }) } catch (err) { return say(String(err.message || err)) }
     await loadSettings(); render()
     done(r.gone ? `/${name} was no longer in your Claude Code (removed with the plugin, or by you): forgotten here.` : `/${name} is out of your Claude Code.`)
   }
   async function loadTwinText() {
     const s = st(), x = s.sheet, v = vault()
     if (!x || x.kind !== 'twin' || !v) return
+    const sk = x.skill || 'twin'
     const want = x.name || ''
-    try { const t = await get(`api/kn/${enc(v.id)}/twin-text?name=${enc(want)}&reserve=1`); if (st().sheet === x && (x.name || '') === want) { x.text = t; if (!x.name) x.name = t.name } } catch (err) { x.error = String(err.message || err) }
+    const skQs = sk === 'twin' ? '' : `skill=${enc(sk)}&`
+    try { const t = await get(`api/kn/${enc(v.id)}/twin-text?${skQs}name=${enc(want)}&reserve=1`); if (st().sheet === x && (x.name || '') === want) { x.text = t; if (!x.name) x.name = t.name } } catch (err) { x.error = String(err.message || err) }
     render()
   }
   function sampleSheet() {
@@ -2757,11 +2781,23 @@ export async function createKnowledge(ctx, hooks = {}) {
         try { const r = await run('kn_people_sync', { id: v.id }, 'people'); await loadSettings(); await loadTree(); done(r.added + r.changed + (r.adopted || 0) ? `${many(r.added, 'new person page')}, ${r.changed + (r.adopted || 0)} changed${v.commit && r.commit && !String(r.commit).startsWith('skipped') && r.commit !== 'off' ? ', one commit' : ''}.` : 'The person pages are up to date.') } catch (err) { say(String(err.message || err)) }
         return render()
       }
-      case 'twin-add': return askFirst(`Add the twin skill to ${v.name}?`, 'Echo writes only .claude/skills/twin/SKILL.md.', 'Add', async () => { try { await run('kn_twin', { id: v.id, op: 'add' }, 'twin'); await run('kn_reread', { id: v.id }); await refreshAll(); await loadSettings(); render(); done('The twin skill is in the vault.') } catch (err) { say(String(err.message || err)) } })
+      case 'twin-add': {
+        const sk = d.skill || 'twin'
+        const note = sk === 'kb-health' ? 'Echo writes .claude/skills/kb-health/ (SKILL.md and new-topic-page.md).' : `Echo writes only .claude/skills/${sk}/SKILL.md.`
+        return askFirst(`Add the ${sk} skill to ${v.name}?`, note, 'Add', async () => { try { await run('kn_twin', { id: v.id, op: 'add', ...(sk === 'twin' ? {} : { skill: sk }) }, 'twin'); await run('kn_reread', { id: v.id }); await refreshAll(); await loadSettings(); render(); done(`The ${sk} skill is in the vault.`) } catch (err) { say(String(err.message || err)) } })
+      }
       case 'sample': { const x = s.sheet = { kind: 'sample' }; render(); try { x.preview = await get(`api/kn/${enc(v.id)}/sample`) } catch (err) { x.preview = null; say(String(err.message || err)) } return st().sheet === x ? render() : undefined }
-      case 'twin-global-ask': s.sheet = { kind: 'twin', name: (s.settings && s.settings.global_twin) || '', text: null }; render(); return loadTwinText()
+      case 'twin-global-ask': {
+        const sk = d.skill || 'twin'
+        const list = (s.settings && Array.isArray(s.settings.twin_skills)) ? s.settings.twin_skills : []
+        const hit = list.find((it) => it.skill === sk)
+        const gName = hit ? (hit.global_name || '') : (sk === 'twin' && s.settings ? (s.settings.global_twin || '') : '')
+        s.sheet = { kind: 'twin', skill: sk, name: gName, text: null }
+        render()
+        return loadTwinText()
+      }
       case 'twin-global': return twinGlobal(v)
-      case 'twin-remove': return twinRemove(v)
+      case 'twin-remove': return twinRemove(v, d.skill || 'twin')
       case 'remove-ask': s.sheet = { kind: 'remove' }; return render()
       case 'remove-go': try { const name = v.name; await run('kn_remove', { id: v.id }, 'remove'); s.sheet = null; s.vault = ''; s.lastVault = null; try { localStorage.removeItem(VAULT_KEY) } catch { /* off */ } await refreshAll(); go(KN_BASE, { replace: true }); done(`${name} is no longer in Echo. Its folder is as it was.`) } catch (err) { say(String(err.message || err)) } return
       case 'settings-open': return goVault(d.id, 'settings')

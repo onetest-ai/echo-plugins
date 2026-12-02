@@ -1,9 +1,17 @@
 # raw_inbox
 
-Drop sources here exactly as they came: documents, slides, PDFs, exports, transcripts, screenshots.
-Nothing here is ever edited or deleted — the pages in `knowledge/` point back to these files.
+Drop raw sources here exactly as they arrived: transcripts, documents, slides, PDFs, exports and captures.
+Existing files under `raw_inbox/` are never edited or deleted — curated pages in `knowledge/` point back to them via `raw: [raw_inbox/…]`.
 
-Then ask Claude: `/process-inbox`. Each file becomes a page (or updates one), gets a row in
-`knowledge/CATALOG.md`, and a `processed` line in `log.md`.
+## Channels
 
-Claude reads Markdown, text, PDF and images directly. For Word or PowerPoint files, save a PDF copy here too.
+| Folder | What lands here |
+|---|---|
+| `raw_inbox/echo/` | Call transcripts and sources exported from Echo |
+| `raw_inbox/teams/` | Meeting transcripts (`.vtt`, `.md`, `.json`) |
+| `raw_inbox/manual/` | Pasted transcripts and `/twin-capture` session captures |
+| `raw_inbox/web/` | Web pages saved once through Knowledge → Ingest |
+
+Text raw files (`.vtt`, `.txt`, `.md`, `.json`) are tracked in git so every citation can be verified; heavy audio, video and binary files stay local via `.gitignore`.
+
+Run `/process-inbox` in Claude Code (or *Prepare changes* in Echo's Knowledge → Ingest tab) to turn new sources into structured pages in `knowledge/`.

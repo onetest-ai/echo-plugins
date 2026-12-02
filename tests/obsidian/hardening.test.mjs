@@ -6,7 +6,9 @@ import assert from 'node:assert/strict'
 import * as nfs from 'node:fs'
 import * as npath from 'node:path'
 import { fmSplit, fmParse, fmGet, propText, processedPaths, noteFileName, fillStarter } from '../../plugins/obsidian/main.js'
-import { world, call, read, write, exists, hasGit, gitOut } from './world.mjs'
+import { world as baseWorld, call, read, write, exists, hasGit, gitOut } from './world.mjs'
+
+const world = (opts = {}) => baseWorld({ twin1: true, ...opts })
 import { CALL, MINUTES } from './echo-data.mjs'
 
 const props = (text) => { const [raw] = fmSplit(text); return fmParse(raw) }

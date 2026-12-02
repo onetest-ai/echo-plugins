@@ -8,7 +8,9 @@ import * as nfs from 'node:fs'
 import * as npath from 'node:path'
 import { personFileName, personWikilink, personThreads, peopleOfVault, personProps, personValuesIn, withPersonProps, fmSplit, catalogInsertMany } from '../../plugins/obsidian/main.js'
 import { CALL, PEOPLE_THREADS, PEOPLE_CLIENTS, people } from './echo-data.mjs'
-import { world, call, read, write, exists, hasGit, gitOut } from './world.mjs'
+import { world as baseWorld, call, read, write, exists, hasGit, gitOut } from './world.mjs'
+
+const world = (opts = {}) => baseWorld({ twin1: true, ...opts })
 
 const P = 'knowledge/people'
 const DANA = `---

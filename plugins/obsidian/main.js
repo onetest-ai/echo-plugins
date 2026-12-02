@@ -115,7 +115,7 @@ export function agentPart(vaults) {
 //  overrides: {pages, index, notes, naming, templates, sources},
 //  structure: 'confirmed' | null — whether the detected pages, sources and templates folders apply (see `vaultPath`),
 //  minutes: {mode: auto | ask | off, tag, transcript, chat}, commit, ingest: {skill, calls, mail: off | add | prepare},
-//  template: "twin@1" | null}
+//  template: "twin@2" | "twin@1" | null}
 
 export const SCHEMA = 1
 export const MINUTES = ['auto', 'ask', 'off']
@@ -1511,6 +1511,14 @@ export function meetingTag(minutesTag, taxonomyText) {
  *  - `taxonomies`: the taxonomy files as page paths; `taxonomyText`: the tag taxonomy's text, or null;
  *  - `meetingTag`: the tag meeting notes get (default: `meetingTag(null, taxonomyText)`).
  *  The answer has the Rust `Checks`' fields as serde writes them, and `broken_links` (`[[page, link]]`). */
+export function isStructuralPage(p, indexPage = null, taxonomies = null) {
+  if (p === indexPage || (taxonomies && taxonomies.has(p))) return true
+  const name = asciiLower(p.split('/').pop())
+  if (name === 'readme.md' || name === 'index.md') return true
+  if (p === 'GUIDE.md' || p === 'LOG.md' || p.startsWith('registers/')) return true
+  return false
+}
+
 export function runChecks(input) {
   const pages = byPath(input.pages || [])
   const indexPage = input.indexPage ?? null
@@ -1523,7 +1531,7 @@ export function runChecks(input) {
   const exists = input.fileExists || (() => false)
   const paths = pages.map((p) => p.path)
   const known = new Set(paths)
-  const inScope = (p) => p !== indexPage && !taxonomies.has(p) && asciiLower(p.split('/').pop()) !== 'readme.md'
+  const inScope = (p) => !isStructuralPage(p, indexPage, taxonomies)
   const notAPage = (l) => l.embed && !asciiLower(linkBare(l)).endsWith('.md')
   // A link that isn't to a page: true when what it names is in the vault or lies outside it, false when it's missing;
   // null for a wikilink to a page. `dir`: the linking file's folder, vault-relative.
@@ -1695,7 +1703,7 @@ export async function detectVault(io) {
   const index = indexName !== null ? relJoin(pages, indexName) : pages ? child('', ['README.md'], false) : null
   const notesName = child(pages, ['notes', 'meetings', 'Meetings', 'Notes'], true)
   const notes = notesName !== null ? relJoin(pages, notesName) : null
-  const noteFiles = notes !== null ? ls(notes).filter((e) => !e.dir && isMd(e.name) && asciiLower(e.name) !== 'readme.md').map((e) => e.name) : []
+  const noteFiles = notes !== null ? ls(notes).filter((e) => !e.dir && isMd(e.name) && !['readme.md', 'index.md'].includes(asciiLower(e.name))).map((e) => e.name) : []
   const dated = (sep) => noteFiles.filter((f) => utf8Len(f) > 11 && /^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(f) && f[10] === sep).length
   const naming = noteFiles.length && dated(' ') * 2 >= noteFiles.length && dated(' ') > dated('-') ? DATE_TITLE : DATE_SLUG
   const taxonomies = ls(pages).filter((e) => !e.dir && isMd(e.name) && (e.name.toUpperCase().includes('TAXONOMY') || asciiLower(e.name) === 'tags.md'))
@@ -1722,7 +1730,7 @@ export async function detectVault(io) {
   }
   const ledgers = ls('').filter((e) => !e.dir && asciiLower(e.name).endsWith('.json') && ['log', 'state', 'sync'].some((w) => asciiLower(e.name).includes(w))).map((e) => e.name).sort(cmpStr)
   const logRoot = child('', ['log.md'], false)
-  const logPages = logRoot === null ? child(pages, ['log.md'], false) : null
+  const logPages = logRoot === null ? child(pages, ['LOG.md', 'log.md'], false) : null
   const log = logRoot ?? (logPages !== null ? relJoin(pages, logPages) : null)
   let obsidian = null
   if (hasObsidian(pages)) {
@@ -2534,14 +2542,15 @@ export function chatSourceText(chat) {
 /** The vault's twin skill for use from any folder (starter.rs `twin_skill_text`): named `name`, its paths made absolute
  *  to the vault, and said in its text to be Echo's copy of vault `v.id` — a line of the body, not a property: a skill's
  *  frontmatter holds only the keys Claude Code reads (Echo's `skill_md_ok`, onetest-ai/echo#776). */
-export function twinSkillText(text, v, name) {
+export function twinSkillText(text, v, name, skill = 'twin') {
   const root = String(v.root).replace(/\\/g, '/')
   const [raw, body0] = fmSplit(String(text))
   const lines = (raw || '').split('\n').filter((l) => l !== '' && !l.startsWith('name:') && !l.startsWith('echo_vault:'))
   let body = body0
-  for (const p of ['knowledge/', 'raw_inbox/', 'AGENTS.md', 'log.md', '.claude/']) body = body.split(`\`${p}`).join(`\`${root}/${p}`)
+  for (const p of ['knowledge/', 'raw_inbox/', 'AGENTS.md', 'CLAUDE.md', 'log.md', '.claude/']) body = body.split(`\`${p}`).join(`\`${root}/${p}`)
   body = body.split('Paths below are relative to the vault\'s root folder.').join(`The vault is \`${root}\` (${v.name}); work there, wherever Claude Code was started.`)
-  return `---\n${[`name: ${name}`, ...lines].join('\n')}\n---\n\n<!-- Echo's copy of the twin skill of the vault “${oneLine(v.name).replace(/-{2,}/g, '-').replace(/[<>]/g, '')}” (${v.id}), added from Knowledge. -->\n${body.replace(/^\n+/, '\n')}`
+  const label = skill === 'twin' ? 'twin skill' : `${skill} skill`
+  return `---\n${[`name: ${name}`, ...lines].join('\n')}\n---\n\n<!-- Echo's copy of the ${label} of the vault “${oneLine(v.name).replace(/-{2,}/g, '-').replace(/[<>]/g, '')}” (${v.id}), added from Knowledge. -->\n${body.replace(/^\n+/, '\n')}`
 }
 
 /** A web page as a source (sources.rs `add_page`): its title and Markdown as Echo read them (`ctx.web.read`, Echo #764:
@@ -2585,11 +2594,96 @@ export function messageIdOf(url) {
 // ── starter.rs: the twin preset ──
 
 /** The template the twin preset's vaults are made from. */
-export const TWIN = 'twin@1'
+export const TWIN = 'twin@2'
 /** The twin preset's files in the package (`starter/twin/…`); `gitignore` is written as `.gitignore`. */
 export const twinTarget = (p) => (p === 'gitignore' ? '.gitignore' : p)
 /** The twin skill's place in a vault. */
 export const TWIN_SKILL = '.claude/skills/twin/SKILL.md'
+/** User-facing Twin skills offered in Settings → Skills (vault + optional global `~/.claude/skills` install). */
+export const TWIN_SKILLS = ['twin', 'twin-capture', 'kb-health']
+/** Files each starter skill writes into a vault's `.claude/skills/<skill>/` folder. */
+export const STARTER_SKILL_FILES = {
+  twin: ['.claude/skills/twin/SKILL.md'],
+  'twin-capture': ['.claude/skills/twin-capture/SKILL.md'],
+  'kb-health': ['.claude/skills/kb-health/SKILL.md', '.claude/skills/kb-health/new-topic-page.md'],
+  'process-inbox': [
+    '.claude/skills/process-inbox/SKILL.md',
+    '.claude/skills/process-inbox/meeting-note-writer.md',
+    '.claude/skills/process-inbox/topic-compiler.md',
+  ],
+}
+/** The Compiled Twin v2 starter file manifest under `starter/twin/`. */
+export const STARTER_FILES = [
+  '.claude/skills/kb-health/SKILL.md',
+  '.claude/skills/kb-health/new-topic-page.md',
+  '.claude/skills/process-inbox/SKILL.md',
+  '.claude/skills/process-inbox/meeting-note-writer.md',
+  '.claude/skills/process-inbox/topic-compiler.md',
+  '.claude/skills/twin-capture/SKILL.md',
+  '.claude/skills/twin/SKILL.md',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'README.md',
+  'gitignore',
+  'knowledge/.obsidian/app.json',
+  'knowledge/.obsidian/templates.json',
+  'knowledge/GUIDE.md',
+  'knowledge/INDEX.md',
+  'knowledge/LOG.md',
+  'knowledge/TAG_TAXONOMY.md',
+  'knowledge/TERMS_TAXONOMY.md',
+  'knowledge/activities/INDEX.md',
+  'knowledge/clients/INDEX.md',
+  'knowledge/media/INDEX.md',
+  'knowledge/notes/INDEX.md',
+  'knowledge/people/INDEX.md',
+  'knowledge/profile/DIGITAL_PROFILE.md',
+  'knowledge/profile/INDEX.md',
+  'knowledge/registers/DECISIONS.md',
+  'knowledge/registers/OPEN_QUESTIONS.md',
+  'knowledge/templates/meeting-note.md',
+  'knowledge/templates/page.md',
+  'knowledge/templates/topic-page.md',
+  'knowledge/topics/INDEX.md',
+  'raw_inbox/README.md',
+]
+/** Walk `starter/twin` in `pkg` (`{list, read}`) → sorted `[rel, text]` pairs. */
+export function starterFiles(pkg) {
+  const out = []
+  const walk = (dir) => {
+    for (const name of pkg.list(dir) || []) {
+      const p = `${dir}/${name}`
+      const text = pkg.read(p)
+      if (text === null || text === undefined) walk(p)
+      else out.push([p.slice('starter/twin/'.length), text])
+    }
+  }
+  walk('starter/twin')
+  return out.sort((a, b) => cmpStr(a[0], b[0]))
+}
+/** Install one of the starter's skills (`twin`, `twin-capture`, `kb-health`, `process-inbox`) and any companion prompts
+ *  into `root` through `fs` (`{stat, write}`), never overwriting an existing file. → `{path, written: [[rel, text]]}`. */
+export function installTwinSkill(fs, pkg, root, skill = 'twin') {
+  const s = String(skill || 'twin')
+  const rels = STARTER_SKILL_FILES[s]
+  if (!rels) throw new Error(`skill: ${Object.keys(STARTER_SKILL_FILES).join(', ')}`)
+  const mainRel = rels[0]
+  let exists = null
+  try { exists = fs.stat(root, mainRel) } catch { exists = null }
+  if (exists) throw new Error(`This vault already has a ${s} skill`)
+  const written = []
+  for (const rel of rels) {
+    if (rel !== mainRel) {
+      let st = null
+      try { st = fs.stat(root, rel) } catch { st = null }
+      if (st) continue
+    }
+    const text = pkg.read(`starter/twin/${rel}`) || ''
+    fs.write(root, rel, text, { createNew: true })
+    written.push([rel, text])
+  }
+  return { path: mainRel, written }
+}
 /** A starter file's text with the vault's name, owner and day filled in; Obsidian's own `{{title}}`/`{{date}}` stay.
  *  In the properties each filled value stays one value (a quoted one escaped, a plain one quoted when it must be); in
  *  the text it is one line of Markdown text. */
@@ -4327,11 +4421,11 @@ export function apply(ctx) {
   const statSafe = (v, rel, opts) => { try { return ctx.fs.stat(v.root, rel, opts) } catch { return null } }
   const readSafe = (v, rel, max) => { try { return ctx.fs.read(v.root, rel, max || READ_MAX) } catch { return null } }
   const indexPageOf = (v) => { const i = vaultPath(v, 'index'); return i ? toPageRel(v, i) : null }
-  // The pages the checks look at, and the index should list: not the index itself, a taxonomy or a folder's README.
+  // The pages the checks look at, and the index should list: not the index itself, a taxonomy or structural file.
   const inScopeOf = (v) => {
     const ip = indexPageOf(v)
     const tax = new Set(((v.detected && v.detected.taxonomies) || []).map((t) => toPageRel(v, t)).filter((x) => x !== null))
-    return (p) => p !== ip && !tax.has(p) && asciiLower(p.split('/').pop()) !== 'readme.md'
+    return (p) => !isStructuralPage(p, ip, tax)
   }
   // Each of the index's links with the page it leads to (checks.rs `index_targets`); null: the vault has no index.
   const indexTargets = (v, ix) => {
@@ -4681,7 +4775,7 @@ export function apply(ctx) {
     if (/[\x00-\x1f\x7f]/.test(name)) throw new Error('a page\'s name is one line of plain text')
     const folderReal = realFolder(v, dir)
     // The folder's own naming: kebab-case unless its pages keep spaces or capitals.
-    const names = (() => { try { return ctx.fs.list(v.root, toVaultRel(v, folderReal)).filter((e) => !e.dir).map((e) => e.name).filter((n) => n.endsWith('.md') && asciiLower(n) !== 'readme.md') } catch { return [] } })()
+    const names = (() => { try { return ctx.fs.list(v.root, toVaultRel(v, folderReal)).filter((e) => !e.dir).map((e) => e.name).filter((n) => n.endsWith('.md') && !['readme.md', 'index.md'].includes(asciiLower(n))) } catch { return [] } })()
     const asTyped = names.length > 0 && names.filter((n) => n.includes(' ') || /\p{Uppercase}/u.test(n)).length * 2 > names.length
     const stem = (asTyped ? name.replace(/[/\\:*?"<>|#]/g, '-') : slugify(name)) || 'page'
     const page = folderReal ? `${folderReal}/${stem}.md` : `${stem}.md`
@@ -4968,8 +5062,15 @@ export function apply(ctx) {
     if (tdir) { try { templates = (await ctx.fs.walk(v.root, { path: tdir, ext: ['md'], max: 500 })).map((f) => f.path.slice(tdir.length + 1)).filter((p) => p && isMd(p)).sort(cmpStr) } catch { /* none */ } }
     const found = skills.find((k) => k.kind !== 'agents' && /inbox|ingest/i.test(k.name)) || null
     const chosen = (v.ingest && v.ingest.skill && skills.find((k) => k.name === v.ingest.skill)) || found
+    const gSkills = globalSkillsOf(v)
+    const twinSkills = TWIN_SKILLS.map((sk) => ({
+      skill: sk,
+      has_in_vault: skills.some((k) => k.name === sk && k.kind !== 'agents'),
+      global_name: gSkills[sk] || null,
+      default_global_name: defaultGlobalSkillName(v, sk),
+    }))
     return {
-      vault: { id: v.id }, skills, has_twin: skills.some((k) => k.name === 'twin' && k.kind !== 'agents'), global_twin: globalTwinOf(v), global_twin_name: v.id.includes('twin') ? v.id : `${v.id}-twin`, twin_made: v.template === TWIN,
+      vault: { id: v.id }, skills, has_twin: skills.some((k) => k.name === 'twin' && k.kind !== 'agents'), global_twin: gSkills.twin || null, global_twin_name: v.id.includes('twin') ? v.id : `${v.id}-twin`, twin_skills: twinSkills, twin_made: v.template === TWIN || v.template === 'twin@1',
       tags: taxText != null ? allowedTags(taxText).length : null, terms: null, tag_file: tagTax, meeting_tag: meetingTag(v.minutes.tag, taxText),
       index_bytes: ist && ist.kind === 'file' ? ist.size : 0, pages: typeof d.md_files === 'number' ? d.md_files : null, cache_bytes: null,
       past: (() => { try { return pastCountOf(v) } catch { return null } })(), templates,
@@ -6479,7 +6580,12 @@ export function apply(ctx) {
     return fn(l)
   })
   const sourcesDirOf = (v) => vaultPath(v, 'sources') || (v.detected && v.detected.sources) || 'raw_inbox'
-  const processedOf = (v) => { const l = logOf(v); return processedPaths(l ? readSafe(v, l, 4 << 20) : '') }
+  const processedOf = (v) => {
+    const l = logOf(v)
+    const a = l ? readSafe(v, l, 4 << 20) || '' : ''
+    const b = l !== 'log.md' ? readSafe(v, 'log.md', 4 << 20) || '' : ''
+    return processedPaths(a && b ? `${a}\n${b}` : a || b)
+  }
   // The files of the sources folder (its README, dot names and links left out), vault-relative.
   const sourceFiles = async (v) => {
     const dir = sourcesDirOf(v)
@@ -7185,28 +7291,17 @@ export function apply(ctx) {
 
   // ── the twin preset (starter.rs) ──
   // The preset's files as the package ships them: every file under `starter/twin/`.
-  const twinFiles = () => {
-    const out = []
-    const walk = (dir) => {
-      for (const name of ctx.package.list(dir) || []) {
-        const p = `${dir}/${name}`
-        const text = ctx.package.read(p)
-        if (text === null || text === undefined) walk(p)
-        else out.push([p.slice('starter/twin/'.length), text])
-      }
-    }
-    walk('starter/twin')
-    return out.sort((a, b) => cmpStr(a[0], b[0]))
-  }
+  const twinFiles = () => starterFiles(ctx.package)
   ctx.command('starter_files', () => twinFiles().map(([p]) => p))
   // A new vault from the twin preset in a new or empty folder (picked; the system's picker makes a new one): the files
-  // with its name, owner and day filled in, `git init` and a first commit when asked, registered as `twin@1` (commits
+  // with its name, owner and day filled in, `git init` and a first commit when asked, registered as `twin@2` (commits
   // on when committed), an activity line. Echo writes the few hidden files a vault needs (onetest-ai/echo#776): its
   // `.gitignore`, the skills in `.claude/skills/` (each checked by Echo: Markdown that runs nothing) — the twin skill
   // there only when the plugin's setting says "vault"; "global" offers it for the user's own Claude Code on their click
   // (the window half's `ctx.claude.installSkill`). Obsidian's settings for its pages folder, `knowledge/.obsidian/*.json`,
   // too (Echo #781: `.obsidian` at any depth). Whatever an Echo still refuses is left out and said so.
-  ctx.command('new_vault', async ({ name: n0, folder: f0, pick, git, minutes }) => {
+  ctx.command('new_vault', async ({ name: n0, folder: f0, pick, preset, git, minutes }) => {
+    if (preset != null && preset !== '' && preset !== 'twin') throw new Error('preset: twin')
     const folder = f0 || pick
     const name = rsTrim(String(n0 || '')).slice(0, 80)
     if (!name) throw new Error('a vault needs a name')
@@ -7307,33 +7402,62 @@ export function apply(ctx) {
     const c = (ctx.echo.read('calls', { limit: 200 }) || []).find((x) => x.minutes && sameProfile(x.profile, v))
     return c ? own.minutes_preview({ call: String(c.id).replace(/^call:/, ''), vault: v.id }) : null
   })
-  // The name the vault's twin skill was added under in the user's own Claude Code (from this window), or null.
+  // The names the vault's Twin skills (`twin`, `twin-capture`, `kb-health`) were added under in the user's own Claude Code.
+  // Backward-compatible with string entries (`m[vid] = "my-twin"`).
   const RESERVED = '~reserved'
-  const globalTwinOf = (v) => { try { return readJson('global-skills.json', {})[v.id] || null } catch { return null } }
-  // The other vault whose twin skill has the name `n` in the user's Claude Code, or null: one name, one vault (Echo
-  // would replace or remove the plugin's skill of that name whichever vault asked).
-  const globalHolderOf = (n, id) => {
+  const vaultGlobalMap = (entry) => {
+    if (!entry) return {}
+    if (typeof entry === 'string') return { twin: entry }
+    if (typeof entry === 'object' && !Array.isArray(entry)) return { ...entry }
+    return {}
+  }
+  const globalSkillsOf = (v) => { try { return vaultGlobalMap(readJson('global-skills.json', {})[v.id]) } catch { return {} } }
+  const globalTwinOf = (v) => globalSkillsOf(v).twin || null
+  // The other vault (or another skill on the same vault) holding name `n` in the user's Claude Code, or null.
+  const globalHolderOf = (n, id, skill = 'twin') => {
     let m = {}
     try { m = readJson('global-skills.json', {}) } catch { /* none */ }
     const r = m[RESERVED] || {}
-    const other = Object.entries(m).find(([vid, name]) => vid !== RESERVED && name === n && vid !== id) || (r[n] && r[n].vault !== id && Date.now() - (Number(r[n].at) || 0) <= 2 * 60 * 1000 ? [r[n].vault, n] : null)
-    if (!other) return null
-    return { id: other[0], name: (load().find((x) => x.id === other[0]) || {}).name || other[0] }
-  }
-  // The twin skill: into the vault (`add`, the starter's — Echo writes a vault's `.claude/skills/<name>/SKILL.md`, onetest-ai/echo#776).
-  // For every Claude Code session it is the window half's to add, on the user's click (`ctx.claude.installSkill`): the
-  // host half only remembers which name it went in as (`installed`, `removed`), to show it in the vault's Settings.
-  own('twin', async ({ id, op, name }) => {
-    const v = find(load(), id)
-    if (op === 'add') {
-      if (statSafe(v, TWIN_SKILL)) throw new Error('This vault already has a twin skill')
-      const text = ctx.package.read(`starter/twin/${TWIN_SKILL}`)
-      ctx.fs.write(v.root, TWIN_SKILL, text, { createNew: true })
-      indexes.delete(v.id)
-      record(v, { at: new Date().toISOString(), path: TWIN_SKILL, kind: 'new', by: 'starter', ref: TWIN, plus: textLines(text).length, minus: 0, commit: null })
-      return { path: TWIN_SKILL }
+    let holderVid = null
+    for (const [vid, val] of Object.entries(m)) {
+      if (vid === RESERVED) continue
+      const mp = vaultGlobalMap(val)
+      for (const [sk, gname] of Object.entries(mp)) {
+        if (gname === n && (vid !== id || sk !== skill)) { holderVid = vid; break }
+      }
+      if (holderVid) break
     }
-    // One name, one vault — decided here, under the store's lock, before Echo writes anything: `reserve` (the name kept
+    if (!holderVid && r[n] && Date.now() - (Number(r[n].at) || 0) <= 2 * 60 * 1000) {
+      const rSkill = r[n].skill || 'twin'
+      if (r[n].vault !== id || rSkill !== skill) holderVid = r[n].vault
+    }
+    if (!holderVid) return null
+    return { id: holderVid, name: (load().find((x) => x.id === holderVid) || {}).name || holderVid }
+  }
+  const defaultGlobalSkillName = (v, skill = 'twin') => {
+    const g = globalSkillsOf(v)
+    if (g[skill]) return g[skill]
+    const base = skill === 'twin'
+      ? (v.id.includes('twin') ? v.id : `${v.id}-twin`).slice(0, 60)
+      : (!globalHolderOf(skill, v.id, skill) ? skill : `${v.id}-${skill}`.slice(0, 60))
+    let n = base
+    for (let k = 2; globalHolderOf(n, v.id, skill) && k < 100; k++) n = `${base}-${k}`
+    return n
+  }
+  // Twin skills (`twin`, `twin-capture`, `kb-health`): into the vault (`add`), or reserved/recorded for `~/.claude/skills`.
+  own('twin', async ({ id, op, name, skill: sk0 }) => {
+    const v = find(load(), id)
+    const sk = sk0 ? String(sk0) : 'twin'
+    if (!TWIN_SKILLS.includes(sk)) throw new Error(`skill: ${TWIN_SKILLS.join(', ')}`)
+    if (op === 'add') {
+      const res = installTwinSkill(ctx.fs, ctx.package, v.root, sk)
+      indexes.delete(v.id)
+      for (const [rel, text] of res.written) {
+        record(v, { at: new Date().toISOString(), path: rel, kind: 'new', by: 'starter', ref: TWIN, plus: textLines(text).length, minus: 0, commit: null })
+      }
+      return { path: res.path }
+    }
+    // One name, one vault/skill — decided here, under the store's lock, before Echo writes anything: `reserve` (the name kept
     // for this vault two minutes, while the window installs it), `installed` (it is this vault's now), `release` (the
     // install failed), `removed` (this vault's own name, or the one named, forgotten).
     if (['reserve', 'installed', 'release', 'removed'].includes(op)) {
@@ -7341,36 +7465,50 @@ export function apply(ctx) {
       if (op !== 'removed' && !/^[a-z0-9-]{1,64}$/.test(n)) throw new Error('a skill\'s name is 1–64 of a-z, 0-9 and -')
       const nameOf = (vid) => (load().find((x) => x.id === vid) || {}).name || vid
       return updateJson('global-skills.json', {}, (m) => {
-        const held = Object.entries(m).find(([vid, x]) => vid !== RESERVED && x === n && vid !== v.id)
+        let heldVid = null
+        for (const [vid, val] of Object.entries(m)) {
+          if (vid === RESERVED) continue
+          const mp = vaultGlobalMap(val)
+          for (const [sKey, gname] of Object.entries(mp)) {
+            if (gname === n && (vid !== v.id || sKey !== sk)) { heldVid = vid; break }
+          }
+          if (heldVid) break
+        }
         const r = m[RESERVED] || {}
         for (const [k, x] of Object.entries(r)) if (!x || Date.now() - (Number(x.at) || 0) > 2 * 60 * 1000) delete r[k]
-        const other = r[n] && r[n].vault !== v.id ? r[n].vault : null
-        if ((op === 'reserve' || op === 'installed') && (held || other)) throw new Error(`/${n} is ${nameOf(held ? held[0] : other)}'s twin skill already: choose another name`)
-        if (op === 'reserve') r[n] = { vault: v.id, at: Date.now() }
-        if ((op === 'installed' || op === 'release') && r[n] && r[n].vault === v.id) delete r[n]
-        if (op === 'installed') m[v.id] = n
-        if (op === 'removed' && (!n || m[v.id] === n)) delete m[v.id]
+        const rSkill = r[n] ? (r[n].skill || 'twin') : 'twin'
+        const other = r[n] && (r[n].vault !== v.id || rSkill !== sk) ? r[n].vault : null
+        if ((op === 'reserve' || op === 'installed') && (heldVid || other)) throw new Error(`/${n} is ${nameOf(heldVid || other)}'s twin skill already: choose another name`)
+        if (op === 'reserve') r[n] = sk === 'twin' ? { vault: v.id, at: Date.now() } : { vault: v.id, skill: sk, at: Date.now() }
+        if ((op === 'installed' || op === 'release') && r[n] && r[n].vault === v.id && (r[n].skill || 'twin') === sk) delete r[n]
+        const cur = vaultGlobalMap(m[v.id])
+        if (op === 'installed') cur[sk] = n
+        if (op === 'removed' && (!n || cur[sk] === n)) delete cur[sk]
+        const keys = Object.keys(cur)
+        if (!keys.length) delete m[v.id]
+        else if (keys.length === 1 && keys[0] === 'twin') m[v.id] = cur.twin
+        else m[v.id] = cur
         if (Object.keys(r).length) m[RESERVED] = r; else delete m[RESERVED]
-        return { vault: v.id, name: m[v.id] || null }
+        return { vault: v.id, name: cur[sk] || null }
       })
     }
     if (op === 'global' || op === 'global_remove') throw new Error('Your own Claude Code\'s skills are added and removed in the window, on your click')
     throw new Error('op: add, reserve, installed, release or removed')
   })
-  // The vault's twin skill as `global` would write it: its own (else the starter's), named, its paths made absolute.
-  // `reserve`: the name kept for this vault (two minutes) as the sheet shows it, so Install needs no round trip before
-  // Echo's own (its click guard is the page's transient activation: `copyAllowed`).
-  ctx.command('twin_text', async ({ id, name, reserve }) => {
+  // The vault's Twin skill (`twin`, `twin-capture` or `kb-health`) as `global` would write it: its own (else the starter's),
+  // named, its paths made absolute. `reserve`: the name kept for this vault (two minutes) as the sheet shows it.
+  ctx.command('twin_text', async ({ id, skill: sk0, name, reserve }) => {
     const v = find(load(), id)
-    const mine = readSafe(v, '.claude/skills/twin/SKILL.md', 1 << 20)
-    // The name asked for; else this vault's own, else one no other vault holds (`acme-twin`, `acme-twin-2`…).
-    const base = (v.id.includes('twin') ? v.id : `${v.id}-twin`).slice(0, 60)
-    let n = String(name || '') || globalTwinOf(v) || base
-    for (let k = 2; !name && globalHolderOf(n, v.id) && k < 100; k++) n = `${base}-${k}`
-    const holder = globalHolderOf(n, v.id)
+    const sk = sk0 ? String(sk0) : 'twin'
+    if (!TWIN_SKILLS.includes(sk)) throw new Error(`skill: ${TWIN_SKILLS.join(', ')}`)
+    const rel = `.claude/skills/${sk}/SKILL.md`
+    const mine = readSafe(v, rel, 1 << 20)
+    const g = globalSkillsOf(v)
+    const n = String(name || '') || defaultGlobalSkillName(v, sk)
+    const holder = globalHolderOf(n, v.id, sk)
     let reserved = null
-    if (reserve && !holder) { try { await own.twin({ id: v.id, op: 'reserve', name: n }); reserved = Date.now() } catch { /* taken meanwhile: said at Install */ } }
-    return { name: n, taken_by: holder ? holder.name : null, reserved_at: reserved, installed: globalTwinOf(v), own: mine !== null, text: twinSkillText(mine ?? ctx.package.read('starter/twin/.claude/skills/twin/SKILL.md') ?? '', { id: v.id, name: v.name, root: v.root }, n) }
+    if (reserve && !holder) { try { await own.twin({ id: v.id, op: 'reserve', name: n, ...(sk === 'twin' ? {} : { skill: sk }) }); reserved = Date.now() } catch { /* taken meanwhile: said at Install */ } }
+    return { skill: sk, name: n, taken_by: holder ? holder.name : null, reserved_at: reserved, installed: g[sk] || null, own: mine !== null, text: twinSkillText(mine ?? ctx.package.read(`starter/twin/${rel}`) ?? '', { id: v.id, name: v.name, root: v.root }, n, sk) }
   })
   // The system's file picker, for the Add a source sheet: names and sizes, the handles kept by the sheet.
   ctx.command('pick_files', async () => {
@@ -8252,13 +8390,12 @@ export function apply(ctx) {
   // Ingest finds it at once.
   ctx.command('ingest_skill', async ({ id }) => {
     const v = vaultOf(id)
-    const rel = '.claude/skills/process-inbox/SKILL.md'
-    if (statSafe(v, rel)) throw new Error('This vault already has a process-inbox skill')
-    const text = ctx.package.read('starter/twin/.claude/skills/process-inbox/SKILL.md') || ''
-    ctx.fs.write(v.root, rel, text, { createNew: true })
-    record(v, { at: new Date().toISOString(), path: rel, kind: 'new', by: 'starter', ref: TWIN, plus: textLines(text).length, minus: 0, commit: null })
+    const res = installTwinSkill(ctx.fs, ctx.package, v.root, 'process-inbox')
+    for (const [rel, text] of res.written) {
+      record(v, { at: new Date().toISOString(), path: rel, kind: 'new', by: 'starter', ref: TWIN, plus: textLines(text).length, minus: 0, commit: null })
+    }
     try { await redetect(v.id) } catch (e) { ctx.log(`detect ${v.id}: ${errText(e)}`) }
-    return { path: rel }
+    return { path: res.path }
   })
 
   // Home's *Coming in*: the changes waiting for review (by run), the new sources by kind, the run going.

@@ -1,15 +1,15 @@
 ---
 title: {{title}}
 date: {{date:YYYY-MM-DD}}
-tags: []
-source: 
 summary: ""
+tags: []
+raw: []
 ---
 
 # {{title}}
 
 ## Summary
 
-## Key points
+## Key Insights
 
-## Details
+## Key Decisions / Positions

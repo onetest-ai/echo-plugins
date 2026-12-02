@@ -886,12 +886,13 @@ const KN_CLICK_GONE = /only on your click/
  *  in before the old one comes out, right after it (still the click's). Echo refusing for a click gone stale: the name
  *  stays reserved and the error says click again (`again`). The host failing to record it after Echo wrote it: the
  *  record tried twice, else the skill taken out again before the name is released. → {name, old}; throws. */
-async function knTwinInstall({ claude, call, vault, name, text, old = null, reservedAt = null, now = Date.now() }) {
-  if (!(reservedAt && now - reservedAt < 90 * 1000)) await call('twin', { id: vault, op: 'reserve', name })
+async function knTwinInstall({ claude, call, vault, skill = 'twin', name, text, old = null, reservedAt = null, now = Date.now() }) {
+  const skArg = skill && skill !== 'twin' ? { skill } : {}
+  if (!(reservedAt && now - reservedAt < 90 * 1000)) await call('twin', { id: vault, op: 'reserve', name, ...skArg })
   try { await claude.installSkill(name, text) } catch (e) {
     const m = String((e && e.message) || e)
     if (KN_CLICK_GONE.test(m)) { const x = new Error(`Knowledge kept /${name} for you — click Install again`); x.again = true; throw x }
-    try { await call('twin', { id: vault, op: 'release', name }) } catch { /* it lapses by itself */ }
+    try { await call('twin', { id: vault, op: 'release', name, ...skArg }) } catch { /* it lapses by itself */ }
     throw e
   }
   let oldOut = null
@@ -902,10 +903,10 @@ async function knTwinInstall({ claude, call, vault, name, text, old = null, rese
     }
   }
   for (let k = 0; ; k++) {
-    try { await call('twin', { id: vault, op: 'installed', name }); break } catch (e) {
+    try { await call('twin', { id: vault, op: 'installed', name, ...skArg }); break } catch (e) {
       if (k < 1) continue
       try { await claude.removeSkill(name) } catch { /* the click may be gone: Echo's own record still names Knowledge */ }
-      try { await call('twin', { id: vault, op: 'release', name }) } catch { /* lapses */ }
+      try { await call('twin', { id: vault, op: 'release', name, ...skArg }) } catch { /* lapses */ }
       throw e
     }
   }
@@ -913,10 +914,11 @@ async function knTwinInstall({ claude, call, vault, name, text, old = null, rese
 }
 /** Take `/name` out of the user's Claude Code and forget it for `vault`; one Echo no longer has as this plugin's is
  *  forgotten too (`gone`). Throws on any other refusal. */
-async function knTwinRemove({ claude, call, vault, name }) {
+async function knTwinRemove({ claude, call, vault, skill = 'twin', name }) {
+  const skArg = skill && skill !== 'twin' ? { skill } : {}
   let gone = false
   try { await claude.removeSkill(name) } catch (e) { if (!KN_SKILL_GONE.test(String((e && e.message) || e))) throw e; gone = true }
-  await call('twin', { id: vault, op: 'removed', name })
+  await call('twin', { id: vault, op: 'removed', name, ...skArg })
   return { gone }
 }
 

@@ -287,7 +287,10 @@ button.kn-leg:hover { background: var(--line); color: var(--text); }
 .kn-chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: none; font: inherit; font-size: 12px; color: var(--accent-ink); white-space: nowrap; cursor: default; }
 .kn-chip svg { width: 13px; height: 13px; flex: none; }
 .kn-chip:hover { background: var(--accent-soft); }
-.kn-chip.done { background: var(--accent-soft); }
+.kn-chip.done, .kn-chip.queued { background: var(--accent-soft); }
+.kn-chip.queued { border-color: color-mix(in srgb, var(--accent) 65%, transparent); font-weight: 600; }
+.kn-chip.pick { color: var(--text-2); border-color: var(--line-strong); }
+.kn-chip.pick:hover { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-soft); }
 .kn-chip.kept { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 .kn-chip.kept:hover { background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .kn-chip.off { color: var(--text-3); border-color: var(--line-strong); }
@@ -792,3 +795,11 @@ button.kn-h-chg:hover .tt b { color: var(--accent-ink); }
 .kn-hscore.ok { background: color-mix(in srgb, var(--ok, #16a34a) 14%, transparent); color: var(--ok, #16a34a); }
 .kn-hscore.low { background: color-mix(in srgb, var(--warn, #d97706) 16%, transparent); color: var(--warn, #d97706); }
 .kn-mi .kn-hscore { margin-right: 4px; }
+/* Pre-minutes Queue to Knowledge sheet & unified Meeting notes settings controls. */
+.kn-qvaults { display: flex; flex-direction: column; gap: 6px; }
+.kn-qradio { border: 1px solid var(--line); border-radius: 9px; padding: 8px 11px; background: var(--bg); }
+.kn-qradio:hover { border-color: var(--line-strong); }
+.kn-qradio.on { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+.kn-qradio > span > b { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.kn-vset-main #vs-minutes .set-in:not(.sm) { width: 290px; max-width: 100%; }
+.kn-def-on { background: var(--accent-soft); color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, transparent); font-weight: 600; }

@@ -20,7 +20,8 @@
 // checks' (a read-only Claude run on the user's click); Ingest runs a vault's own skill on a copy of it (a Claude run in
 // `copy` mode) and writes only the changes the user approves.
 // It keeps, in its store: `vaults.json` (the registry, one record a vault — see `normalizeVault`), `prefs.json` (the
-// default vault), `vaults/<id>/{description,proposed}.md`, `vaults/<id>/index.json` and `vaults/<id>/activity.jsonl`,
+// default vault), `queued-calls.json` (calls armed or disarmed for Knowledge before their minutes are written),
+// `vaults/<id>/{description,proposed}.md`, `vaults/<id>/index.json` and `vaults/<id>/activity.jsonl`,
 // `vaults/<id>/health.json` (score points, ignored findings, the last AI check), `vaults/<id>/lint.json` and
 // `vaults/<id>/lint/<run>.json` (AI checks and the findings kept), `vaults/<id>/ingest.json` (the sources ledger and its
 // runs) and `vaults/<id>/ingest/<run>/` (a run's notices, changes and review), `locks/` (one run of a kind per vault),
@@ -119,6 +120,7 @@ export function agentPart(vaults) {
 
 export const SCHEMA = 1
 export const MINUTES = ['auto', 'ask', 'off']
+export const TRANSCRIPT_MODES = ['raw_link', 'inline', 'none']
 export const CALLS = ['off', 'add', 'prepare']
 export const OVERRIDES = ['pages', 'index', 'notes', 'naming', 'templates', 'sources']
 export const NAMINGS = ['{date}-{slug}.md', '{date} {title}.md']
@@ -162,6 +164,12 @@ export function normalizeVault(raw) {
       mode: old ? 'ask' : (MINUTES.includes(m.mode) ? m.mode : 'ask'),
       tag: typeof m.tag === 'string' && m.tag ? m.tag : null,
       transcript: bool(m.transcript), chat: bool(m.chat),
+      ...(typeof (m.transcript_mode ?? m.transcriptMode) === 'string' && TRANSCRIPT_MODES.includes(m.transcript_mode ?? m.transcriptMode)
+        ? { transcript_mode: m.transcript_mode ?? m.transcriptMode }
+        : {}),
+      ...(typeof (m.compile_topics ?? m.compileTopics) === 'boolean'
+        ? { compile_topics: bool(m.compile_topics ?? m.compileTopics) }
+        : {}),
     },
     commit: bool(r.commit),
     ingest: {
@@ -241,7 +249,22 @@ export function setVaultKey(v, key, value, known = {}) {
       out.minutes.mode = text
       break
     case 'tag': out.minutes.tag = text.trim().replace(/^#/, '').slice(0, 80) || null; break
-    case 'transcript': out.minutes.transcript = onOff(text); break
+    case 'transcript': {
+      const b = onOff(text)
+      out.minutes.transcript = b
+      if (!b && out.minutes.transcript_mode && out.minutes.transcript_mode !== 'none') out.minutes.transcript_mode = 'none'
+      break
+    }
+    case 'transcript_mode': case 'minutes.transcript_mode': case 'transcriptMode': {
+      const m0 = text.trim() === 'off' ? 'none' : text.trim()
+      if (!TRANSCRIPT_MODES.includes(m0)) throw new Error('transcript_mode: raw_link, inline or none')
+      out.minutes.transcript_mode = m0
+      out.minutes.transcript = m0 !== 'none'
+      break
+    }
+    case 'compile_topics': case 'minutes.compile_topics': case 'compileTopics':
+      out.minutes.compile_topics = onOff(text)
+      break
     case 'chat': out.minutes.chat = onOff(text); break
     case 'commit': out.commit = onOff(text); break
     case 'ingest.skill': {
@@ -2077,6 +2100,99 @@ export function summaryLine(text) {
 /** `s` at most `n` characters, a longer one cut at `n - 1` with "…". */
 const cutChars = (s, n) => { const cs = Array.from(s); return cs.length > n ? `${rsTrimEnd(cs.slice(0, n - 1).join(''))}…` : s }
 
+/** Trim a frontmatter summary cleanly to `<= 220` characters on a sentence or word boundary so `summary_too_long` never fires. */
+export function clampSummary220(s, max = 220) {
+  const clean = rsWords(String(s || '')).join(' ')
+  const cs = Array.from(clean)
+  if (cs.length <= max) return clean
+  const budget = Math.max(1, max - 1)
+  const slice = cs.slice(0, budget).join('')
+  const minBreak = Math.floor(budget * 0.55)
+  let cut = -1
+  for (const sep of ['. ', '; ', ' — ']) {
+    const at = slice.lastIndexOf(sep)
+    if (at >= minBreak && at > cut) cut = at + (sep === '. ' ? 1 : 0)
+  }
+  if (cut < minBreak) {
+    const ws = slice.lastIndexOf(' ')
+    if (ws >= minBreak) cut = ws
+  }
+  const stem = (cut >= minBreak ? slice.slice(0, cut) : slice).replace(/[,:;\-\s]+$/u, '')
+  return `${stem}…`
+}
+
+/** Format a speaker-attributed `.md` transcript for `raw_inbox/<channel>/` when no `.vtt` is provided. */
+export function formatCallTranscriptMd({ title, date, participants, utterances, text }) {
+  const cleanTitle = oneLine(title) || 'Call'
+  const speakers = []
+  for (const p of participants || []) {
+    const n = rsTrim(String(typeof p === 'string' ? p : (p && p.name) || ''))
+    if (n && !speakers.includes(n)) speakers.push(n)
+  }
+  for (const u of utterances || []) {
+    const spk = rsTrim(String((u && (u.speaker || u.from || u.name)) || ''))
+    if (spk && !speakers.includes(spk)) speakers.push(spk)
+  }
+  if (Array.isArray(utterances) && utterances.length) {
+    const lines = [`# Transcript — ${cleanTitle}`, '']
+    if (date) lines.push(`- **Date:** ${date}`)
+    if (speakers.length) lines.push(`- **Speakers:** ${speakers.join(', ')}`)
+    lines.push('')
+    for (const u of utterances) {
+      if (!u) continue
+      if (typeof u === 'string') {
+        const s = rsTrim(u)
+        if (s) lines.push(s)
+        continue
+      }
+      const body = rsTrim(String(u.text || u.content || '')).replace(/\s*\n+\s*/g, ' ')
+      if (!body) continue
+      const spk = oneLine(u.speaker || u.from || u.name || 'Speaker')
+      const stamp = rsTrim(String(u.at || u.start || u.timestamp || ''))
+      lines.push(stamp ? `- **[${stamp}] ${spk}:** ${body}` : `- **${spk}:** ${body}`)
+    }
+    return `${lines.join('\n').replace(/\n+$/, '')}\n`
+  }
+  const raw = rsTrim(String(text || ''))
+  if (!raw) return ''
+  if (raw.startsWith('# ')) return `${raw.replace(/\r\n/g, '\n').replace(/\n+$/, '')}\n`
+  const head = [`# Transcript — ${cleanTitle}`, '']
+  if (date) head.push(`- **Date:** ${date}`)
+  if (speakers.length) head.push(`- **Speakers:** ${speakers.join(', ')}`)
+  head.push('', raw.replace(/\r\n/g, '\n'))
+  return `${head.join('\n').replace(/\n+$/, '')}\n`
+}
+
+/** Parse raw Markdown minutes passed directly on a call object into `{ summary, decisions, questions, body, revision }`. */
+export function parseDirectMinutes(md, sha256) {
+  const raw = String(md || '')
+  const SUM_HEADS = ['summary', 'tl;dr', 'tldr', 'підсум', 'резюм', 'итог', 'сводк']
+  const DEC_HEADS = ['decision', 'рішен', 'решени', 'решено']
+  const Q_HEADS = ['question', 'питан', 'вопрос']
+  const sumLines = [], decisions = [], questions = []
+  let sec = ''
+  for (const line of textLines(raw)) {
+    const l = rsTrimStart(line)
+    if (l.startsWith('## ')) { sec = asciiLower(rsTrim(l.slice(3))); continue }
+    const b = /^[-*]\s+(?:\[[ xX]\]\s+)?(.*)$/.exec(l)
+    if (SUM_HEADS.some((w) => sec.includes(w))) sumLines.push(line)
+    else if (b && rsTrim(b[1])) {
+      if (DEC_HEADS.some((w) => sec.includes(w))) decisions.push(rsTrim(b[1]))
+      else if (Q_HEADS.some((w) => sec.includes(w))) questions.push(rsTrim(b[1]))
+    }
+  }
+  const at = raw.startsWith('## ') ? 0 : (raw.indexOf('\n## ') < 0 ? 0 : raw.indexOf('\n## ') + 1)
+  const summaryText = rsTrim(sumLines.join('\n'))
+  return {
+    summary: summaryText || null,
+    decisions,
+    actions: [],
+    questions,
+    body: rsTrimEnd(raw.slice(at)),
+    revision: typeof sha256 === 'function' ? sha256(raw).slice(0, 16) : null,
+  }
+}
+
 /** The summary a note's properties and its index row carry: Echo's summary of the minutes, else the first section of
  *  their body (as #677 fell back to the first `##` section). */
 export function noteSummary(minutes) {
@@ -2157,13 +2273,16 @@ export const personLink = (key) => `echo://person/${String(key).replace(/%/g, '%
  *  tag, participants: [{name, person}], duration, client (a wikilink or a name), threads: [names], link, call,
  *  summary, body, transcript, chat}. */
 export function noteText(f) {
-  const fm = [`title: ${yamlQuoted(f.title)}`, `date: ${f.date}`, `meeting: ${yamlQuoted(f.meeting)}`, `tags: [${yamlItem(f.tag)}]`]
+  const tags = Array.isArray(f.tags) && f.tags.length ? f.tags : [f.tag]
+  const fm = [`title: ${yamlQuoted(f.title)}`, `date: ${f.date}`, `meeting: ${yamlQuoted(f.meeting)}`, `tags: [${tags.map(yamlItem).join(', ')}]`]
   const names = []
   for (const p of f.participants || []) { const n = rsTrim(String((p && p.name) || '')); if (n && !names.includes(n)) names.push(n) }
   if (names.length) fm.push(`participants: ${yamlValue(names.join(', '))}`)
   const people = [...new Set((f.participants || []).map((p) => p && p.person).filter((k) => typeof k === 'string' && k))]
   if (people.length) fm.push(`people: [${people.map((k) => yamlQuoted(personLink(k))).join(', ')}]`)
   if (f.duration > 0) fm.push(`duration: ${f.duration}m`)
+  if (Array.isArray(f.raw) && f.raw.length) fm.push(`raw: [${f.raw.map(yamlItem).join(', ')}]`)
+  if (Array.isArray(f.related) && f.related.length) fm.push(`related: [${f.related.map(yamlItem).join(', ')}]`)
   if (f.client) fm.push(`client: ${yamlQuoted(f.client)}`)
   if ((f.threads || []).length) fm.push(`threads: [${f.threads.map(yamlQuoted).join(', ')}]`)
   fm.push(`source: ${yamlQuoted(f.link)}`, 'origin: echo', `echo_call: ${yamlQuoted(f.call)}`, `summary: ${yamlQuoted(f.summary || '')}`)
@@ -3919,6 +4038,83 @@ export function topicBehind(pages, termsText = '') {
   return results.sort((a, b) => cmpStr(a.path, b.path))
 }
 
+const TWIN_TYPE_TAGS = new Set(['meeting', 'concept', 'topic', 'reference', 'analysis', 'client', 'person', 'profile', 'activity', 'media', 'task'])
+
+/** Infer valid Twin v2 domain tags (`[meetingTag, ...matched]`, capped at `maxTags`) strictly from `TAG_TAXONOMY.md`
+ *  with `TERMS_TAXONOMY.md` variant expansion, so `unknown_tag` never fires. */
+export function inferTwinDomainTags({ title = '', summary = '', body = '', meetingTagName = 'meeting', taxonomyText = null, termsText = '' } = {}, maxTags = 6) {
+  const baseTag = meetingTagName || 'meeting'
+  if (!taxonomyText) return [baseTag]
+  const allowed = allowedTags(taxonomyText)
+  if (!allowed.length) return [baseTag]
+  const { syn } = parseTermsTaxonomy(termsText)
+  let headHay = `${title}\n${summary}`
+  let fullHay = `${headHay}\n${body}`
+  for (const [variant, canonical] of syn.entries()) {
+    const flexVar = variant.split(/[-_\s]+/).filter(Boolean).map(kbEscapeRe).join('[-_\\s]+')
+    if (!flexVar) continue
+    const reVar = new RegExp(`(?<![\\p{L}\\p{N}_])${flexVar}(?![\\p{L}\\p{N}_])`, 'iu')
+    if (reVar.test(headHay)) headHay += `\n${canonical}`
+    if (reVar.test(fullHay)) fullHay += `\n${canonical}`
+  }
+  const primary = [], secondary = []
+  for (const tag of allowed) {
+    const lcTag = asciiLower(tag)
+    if (lcTag === asciiLower(baseTag) || TWIN_TYPE_TAGS.has(lcTag)) continue
+    const flex = tag.split(/[-_\s]+/).filter(Boolean).map(kbEscapeRe).join('[-_\\s]+')
+    if (!flex) continue
+    const tail = tag.length <= 3 ? '(?![\\p{L}\\p{N}_])' : ''
+    const re = new RegExp(`(?<![\\p{L}\\p{N}_])${flex}${tail}`, 'iu')
+    if (re.test(headHay)) primary.push(tag)
+    else if (re.test(fullHay)) secondary.push(tag)
+  }
+  return [baseTag, ...primary, ...secondary].slice(0, Math.max(1, maxTags))
+}
+
+/** Match existing `topics/*.md` pages (`covers:` terms, `TERMS_TAXONOMY.md` variants, or topic stem) against a note. */
+export function matchTwinTopics(topicPages, { title = '', summary = '', tags = [], body = '' } = {}, termsText = '', maxTopics = 5) {
+  const metas = (topicPages || []).map(twinPageMeta)
+  if (!metas.length) return []
+  const { syn } = parseTermsTaxonomy(termsText)
+  const headings = textLines(String(body || ''))
+    .filter((l) => l.startsWith('## ') || l.startsWith('### '))
+    .map((l) => rsTrim(l.replace(/^#+\s*/, '')))
+  const scopeHay = [title, summary, (tags || []).join(' '), ...headings].join('\n')
+  const fullHay = `${scopeHay}\n${body}`
+  const buildPatterns = (terms) => {
+    const out = []
+    for (const raw of terms) {
+      const t = rsTrim(String(raw || '')).toLowerCase()
+      if (!t) continue
+      const canonical = syn.get(t)
+      const forms = new Set([t])
+      if (canonical) {
+        for (const [variant, c] of syn.entries()) if (c === canonical) forms.add(variant)
+      }
+      for (const f of [...forms].sort(cmpStr)) {
+        const flex = f.split(/[-_\s]+/).filter(Boolean).map(kbEscapeRe).join('[-_\\s]+')
+        if (!flex) continue
+        const tail = f.length <= 3 ? '(?![\\p{L}\\p{N}_])' : ''
+        out.push(new RegExp(`(?<![\\p{L}\\p{N}_])${flex}${tail}`, 'iu'))
+      }
+    }
+    return out
+  }
+  const hits = []
+  for (const t of metas) {
+    if (!t.path || !t.path.startsWith('topics/')) continue
+    const terms = t.covers.length
+      ? t.covers
+      : [t.path.split('/').pop().replace(/\.md$/i, '').replace(/-/g, ' '), t.title].filter(Boolean)
+    const pats = buildPatterns(terms)
+    if (!pats.length) continue
+    if (pats.some((re) => re.test(scopeHay))) hits.push([0, t.path])
+    else if (t.covers.length && pats.some((re) => re.test(fullHay))) hits.push([1, t.path])
+  }
+  hits.sort((a, b) => a[0] - b[0] || cmpStr(a[1], b[1]))
+  return [...new Set(hits.map(([, p]) => p))].slice(0, maxTopics)
+}
+
 /** Find canonical terms in `TERMS_TAXONOMY.md` recurring across `>= minPages` (default 5) in-scope pages that have no
  *  compiled topic page yet. */
 export function topicCandidates(pages, termsText = '', opts = {}) {
@@ -4710,7 +4906,7 @@ export function apply(ctx) {
   // connects it. One connected already comes back as `already`.
   // From the Connect sheet also its name, its minutes (`auto` | `ask` | `off`), whether Echo commits what it writes and
   // its AI profile — each checked as `set` checks it.
-  ctx.command('add', async ({ wait, root: picked, anyway, name: named, minutes, commit, profile } = {}) => {
+  ctx.command('add', async ({ wait, root: picked, anyway, name: named, minutes, commit, profile, make_default: makeDef, is_default: isDef } = {}) => {
     if (!picked) ctx.log('add: the folder picker asked')
     const root = picked ? String(picked) : await ctx.system.pickFolder('A folder of notes for Knowledge')
     if (!root) return { cancelled: true }
@@ -4733,13 +4929,19 @@ export function apply(ctx) {
     if (minutes != null) made = setVaultKey(made, 'minutes', minutes)
     if (commit != null) made = setVaultKey(made, 'commit', String(!!commit))
     if (profile) made = setVaultKey(made, 'profile', profile, allowed)
+    let wasEmpty = false
     const id = change((vs) => {
       const problem = folderProblem(root, vs, dataDir())
       if (problem) throw new Error(problem)
+      wasEmpty = vs.length === 0
       const v = { ...made, id: uniqueId(name, vs.map((x) => x.id)) }
       vs.push(v)
       return v.id
     })
+    const wantDef = makeDef ?? isDef
+    if (wantDef === true || (!ctx.terminal && wantDef !== false && wasEmpty && !prefs().default)) {
+      ctx.store.update('prefs.json', (text) => JSON.stringify({ ...prefsFrom(text), default: id }, null, 2))
+    }
     // What Echo finds of its shape (where the pages are, the index, the templates…): nothing is written in the vault.
     try { await redetect(id) } catch (e) { ctx.log(`detect ${id}: ${(e && e.message) || e}`) }
     // In the background (the window follows `view`); `wait` (a terminal) waits for it.
@@ -4818,10 +5020,16 @@ export function apply(ctx) {
     return next
   })
   // The vault a call's minutes go to when neither its thread nor its client has one of its own (null: none).
-  ctx.command('default', ({ id }) => {
-    if (id != null && id !== '') find(load(), id)
-    ctx.store.update('prefs.json', (text) => JSON.stringify({ ...prefsFrom(text), default: id || null }, null, 2))
+  const setDefaultVaultId = (id) => {
+    const clean = id == null ? '' : String(id).trim()
+    if (clean !== '') find(load(), clean)
+    ctx.store.update('prefs.json', (text) => JSON.stringify({ ...prefsFrom(text), default: clean || null }, null, 2))
     return prefs()
+  }
+  ctx.command('default', ({ id } = {}) => setDefaultVaultId(id))
+  ctx.command('set_default_vault', ({ id } = {}) => {
+    const p = setDefaultVaultId(id)
+    return { defaultVaultId: p.default, default: p.default }
   })
   ctx.command('remove', ({ id }) => {
     const v = change((vs) => { const i = vs.findIndex((x) => x.id === id); if (i < 0) throw new Error('no such vault'); return vs.splice(i, 1)[0] })
@@ -5880,31 +6088,78 @@ export function apply(ctx) {
     return last && typeof last.score === 'number' ? last.score : null
   }
   const PATHS = ['pages', 'index', 'notes', 'naming', 'templates', 'sources']
-  const vaultValue = (v, there, git, def) => ({
-    ...v, profile: v.profile || def, available: there, git, read_only: hiddenText(v.root), given: givenNow(v),
-    pages: v.detected && typeof v.detected.md_files === 'number' ? v.detected.md_files : null,
-    health_score: cachedHealthScore(v),
-    paths: Object.fromEntries(PATHS.map((k) => [k, k === 'naming' ? vaultPath(v, k) || DATE_SLUG : k === 'index' ? (there ? effectiveIndexRel(v) : vaultPath(v, k)) : vaultPath(v, k)])),
-    description: description(v.id), proposed: proposedOf(v.id),
+  const effectiveTranscriptMode = (v, twinV2 = false) => {
+    const m = (v && v.minutes) || {}
+    if (typeof m.transcript_mode === 'string' && TRANSCRIPT_MODES.includes(m.transcript_mode)) return m.transcript_mode
+    if (twinV2 && m.mode !== 'off') return 'raw_link'
+    return m.transcript ? 'inline' : 'none'
+  }
+  const effectiveCompileTopics = (v) => Boolean(v && v.minutes && (v.minutes.compile_topics ?? v.minutes.compileTopics))
+  const vaultSchemaOf = (v, there = folderThere(v), ix = null) => {
+    const twinV2 = there ? isTwinV2Now(v, ix) : v.template === TWIN
+    return twinV2 ? 'twin@2' : (v.template === 'twin@1' || v.starter === 'twin@1' ? 'twin@1' : 'obsidian')
+  }
+  const vaultValue = (v, there, git, def, defVaultId = null) => {
+    const twinV2 = there ? isTwinV2Now(v) : v.template === TWIN
+    return {
+      ...v, profile: v.profile || def, available: there, git, read_only: hiddenText(v.root), given: givenNow(v),
+      pages: v.detected && typeof v.detected.md_files === 'number' ? v.detected.md_files : null,
+      health_score: cachedHealthScore(v),
+      twin_v2: twinV2,
+      transcript_mode: effectiveTranscriptMode(v, twinV2),
+      compile_topics: effectiveCompileTopics(v),
+      is_default: defVaultId === v.id,
+      paths: Object.fromEntries(PATHS.map((k) => [k, k === 'naming' ? vaultPath(v, k) || DATE_SLUG : k === 'index' ? (there ? effectiveIndexRel(v) : vaultPath(v, k)) : vaultPath(v, k)])),
+      description: description(v.id), proposed: proposedOf(v.id),
+    }
+  }
+  ctx.command('vaults_summary', () => {
+    recover()
+    const vs = load()
+    const rawDef = prefs().default
+    const defId = rawDef && vs.some((x) => x.id === rawDef) ? rawDef : null
+    return {
+      defaultVaultId: defId,
+      vaults: vs.map((v) => {
+        const there = available(v)
+        const schema = vaultSchemaOf(v, there)
+        const twinV2 = schema === 'twin@2'
+        return {
+          id: v.id,
+          name: v.name,
+          root: v.root,
+          available: there,
+          schema,
+          healthScore: cachedHealthScore(v),
+          minutesMode: (v.minutes && v.minutes.mode) || 'ask',
+          transcriptMode: effectiveTranscriptMode(v, twinV2),
+          compileTopics: effectiveCompileTopics(v),
+          isDefault: defId === v.id,
+        }
+      }),
+    }
   })
   // `id`: the vault shown — git is asked about it alone (its branch, what isn't committed); the others say whether
   // they are in git (`in_git`) as Echo found it.
   ctx.command('kn', async ({ id } = {}) => {
     recover()
     const p = profilesNow()
+    const vs = load()
+    const rawDef = prefs().default
+    const defVaultId = rawDef && vs.some((x) => x.id === rawDef) ? rawDef : null
     let installed = true
     const vaults = []
-    for (const v of load()) {
+    for (const v of vs) {
       const there = folderThere(v)
       const g = there && v.id === id ? await gitNow(v) : { git: null, installed: true }
       if (!g.installed) installed = false
-      const row = vaultValue(v, there, g.git, p.default)
+      const row = vaultValue(v, there, g.git, p.default, defVaultId)
       // The shown vault's pages as Echo's index holds them now (a page Echo or the user added since it was connected).
       const held = v.id === id ? indexes.get(v.id) : null
       if (held && held.pf === vaultPath(v, 'pages')) row.pages = held.recs.size
       vaults.push(row)
     }
-    return { vaults, default: prefs().default, default_profile: p.default, profiles: p.profiles, git: installed, clients: ctx.echo.read('clients'), threads: ctx.echo.read('threads') }
+    return { vaults, default: defVaultId, default_profile: p.default, profiles: p.profiles, git: installed, clients: ctx.echo.read('clients'), threads: ctx.echo.read('threads') }
   })
   // A vault whose folder Echo doesn't give the plugin now (its grant went with a removal of the plugin; the vault's
   // settings and records stayed): the user picks that folder again, on their click, and everything goes on as before.
@@ -6858,8 +7113,12 @@ export function apply(ctx) {
   const errText = (e) => String((e && e.message) || e)
   // Echo's own words for a refusal, without what wraps them on the way here.
   const echoWords = (e) => errText(e).replace(/^(Error: )+/, '').replace(/^plugin [\w-]+: /, '')
-  // An AI profile as a vault or a call names it: `null` is the default profile.
-  const profileOf = (p, ps = profilesNow()) => p || ps.default || null
+  // An AI profile as a vault or a call names it: `null`, `''` and `'default'` all mean the host's default profile.
+  const profileOf = (p, ps = profilesNow()) => {
+    if (!p || p === 'default') return ps.default || null
+    if (p === 'system' && ps.default && ps.default !== 'system' && !(ps.profiles || []).some((x) => x.id === 'system')) return ps.default
+    return p
+  }
   const profileName = (id, ps = profilesNow()) => ((ps.profiles || []).find((p) => p.id === id) || {}).name || id || 'the default profile'
   const sameProfile = (callProfile, v) => { const ps = profilesNow(); return profileOf(callProfile, ps) === profileOf(v.profile, ps) }
   const mismatch = (callProfile, v) => {
@@ -6924,6 +7183,216 @@ export function apply(ctx) {
   // A call's id in a vault's sources ledger: `call:<stamp>`.
   const srcIdOf = (call, stamp) => `call:${stampOf(call, stamp)}`
 
+  // ── pre-minutes queued calls (`queued-calls.json`) & flexible call source resolution ──
+  const QUEUED_CALLS_PATH = 'queued-calls.json'
+  const cleanFolderBase = (s) => {
+    const raw = rsTrim(String(s || '')).replace(/^call:/, '').replace(/[\\/]+$/, '')
+    if (!raw) return ''
+    return raw.includes('/') || raw.includes('\\') ? raw.split(/[\\/]/).pop() : raw
+  }
+  const queuedCallKeys = (c0) => {
+    const keys = []
+    const push = (k) => { const s = rsTrim(String(k || '')); if (s && !keys.includes(s)) keys.push(s) }
+    if (typeof c0 === 'string') {
+      const base = cleanFolderBase(c0)
+      const st = stampOf(base)
+      if (datedStamp(st)) push(st)
+      push(base)
+      push(c0)
+      return keys
+    }
+    if (c0 && typeof c0 === 'object') {
+      for (const f of [c0.stamp, c0.folder, c0.call, c0.name, c0.id]) {
+        if (!f) continue
+        const base = cleanFolderBase(f)
+        const st = stampOf(base, f === c0.stamp ? String(f) : undefined)
+        if (datedStamp(st)) push(st)
+        push(base)
+        push(String(f))
+      }
+    }
+    return keys
+  }
+  const readQueuedCalls = () => {
+    try { return readJson(QUEUED_CALLS_PATH, {}) || {} } catch { return {} }
+  }
+  const findQueuedCall = (c0, map = readQueuedCalls()) => {
+    const keys = queuedCallKeys(c0)
+    if (!keys.length) return null
+    for (const k of keys) {
+      if (map[k] && typeof map[k] === 'object') return { key: k, entry: map[k] }
+    }
+    for (const [k, entry] of Object.entries(map)) {
+      if (!entry || typeof entry !== 'object') continue
+      const aliases = Array.isArray(entry.aliases) ? entry.aliases : []
+      if (aliases.some((a) => keys.includes(a))) return { key: k, entry }
+    }
+    if (c0 && typeof c0 === 'object' && c0.title) {
+      const wantTitle = asciiLower(oneLine(c0.title))
+      const wantDate = String(c0.date || c0.started_at || '').slice(0, 10)
+      for (const [k, entry] of Object.entries(map)) {
+        if (!entry || typeof entry !== 'object' || !String(k).startsWith('meeting:')) continue
+        if (entry.title && asciiLower(oneLine(entry.title)) === wantTitle && (!wantDate || !entry.date || entry.date === wantDate)) {
+          return { key: k, entry }
+        }
+      }
+    }
+    return null
+  }
+  const clearQueuedCall = (keyOrCall) => {
+    const map = readQueuedCalls()
+    const hit = typeof keyOrCall === 'string' && map[keyOrCall] ? { key: keyOrCall } : findQueuedCall(keyOrCall, map)
+    if (!hit) return false
+    updateJson(QUEUED_CALLS_PATH, {}, (m) => { delete m[hit.key] })
+    return true
+  }
+  const formatQueuedCall = (entry) => entry ? ({
+    mode: entry.mode || (entry.vaultId ? 'arm' : 'skip'),
+    vaultId: entry.vaultId || null,
+    vaultIds: Array.isArray(entry.vaultIds) ? entry.vaultIds : (entry.vaultId ? [entry.vaultId] : []),
+    transcriptMode: entry.transcriptMode || null,
+    compileTopics: !!entry.compileTopics,
+    updatedAt: entry.updatedAt || null,
+  }) : null
+
+  ctx.command('queue_call', ({ call: c0, vaultId, vault, vaults, transcriptMode, compileTopics, mode, reset } = {}) => {
+    const keys = queuedCallKeys(c0)
+    if (!keys.length) throw new Error('call: a call id, folder or call object')
+    if (reset) {
+      clearQueuedCall(c0)
+      return { key: keys[0], queued: null }
+    }
+    const vs = load()
+    let ids = []
+    let entryMode = mode === 'skip' ? 'skip' : 'arm'
+    if (Array.isArray(vaults)) {
+      if (!vaults.length) entryMode = 'skip'
+      else ids = [...new Set(vaults.map((x) => rsTrim(String(x || ''))).filter(Boolean))]
+    } else {
+      const rawV = vaultId !== undefined ? vaultId : vault
+      if (rawV === null || rawV === '' || rawV === 'none' || (rawV === undefined && mode === 'skip')) {
+        entryMode = 'skip'
+      } else if (rawV !== undefined) {
+        ids = [rsTrim(String(rawV))]
+      } else {
+        entryMode = 'skip'
+      }
+    }
+    for (const id of ids) find(vs, id)
+    let trMode = null
+    if (entryMode === 'arm') {
+      if (transcriptMode != null && transcriptMode !== '') {
+        const m0 = String(transcriptMode).trim() === 'off' ? 'none' : String(transcriptMode).trim()
+        if (!TRANSCRIPT_MODES.includes(m0)) throw new Error('transcriptMode: raw_link, inline or none')
+        trMode = m0
+      } else if (ids.length) {
+        const v0 = vs.find((x) => x.id === ids[0])
+        trMode = v0 ? effectiveTranscriptMode(v0, available(v0) ? isTwinV2Now(v0) : v0.template === TWIN) : 'raw_link'
+      }
+    }
+    const comp = compileTopics != null
+      ? !!compileTopics
+      : (entryMode === 'arm' && ids.length ? effectiveCompileTopics(vs.find((x) => x.id === ids[0])) : false)
+    const primaryKey = keys[0]
+    const updatedAt = new Date().toISOString()
+    const metaTitle = c0 && typeof c0 === 'object' && c0.title ? oneLine(c0.title) : null
+    const metaDate = c0 && typeof c0 === 'object' ? (String(c0.date || c0.started_at || '').slice(0, 10) || null) : null
+    const stored = {
+      mode: entryMode,
+      vaultId: entryMode === 'arm' && ids.length ? ids[0] : null,
+      vaultIds: entryMode === 'arm' ? ids : [],
+      transcriptMode: entryMode === 'arm' ? trMode : null,
+      compileTopics: entryMode === 'arm' ? comp : false,
+      aliases: keys,
+      ...(metaTitle ? { title: metaTitle } : {}),
+      ...(metaDate ? { date: metaDate } : {}),
+      updatedAt,
+    }
+    updateJson(QUEUED_CALLS_PATH, {}, (m) => {
+      for (const [k, e] of Object.entries(m)) {
+        if (k !== primaryKey && e && Array.isArray(e.aliases) && e.aliases.some((a) => keys.includes(a))) delete m[k]
+      }
+      m[primaryKey] = stored
+    })
+    return { key: primaryKey, queued: formatQueuedCall(stored) }
+  })
+
+  // Resolve `c0` (a call folder/id string OR a direct call object) into `{ call, src }`.
+  const resolveCallInput = (c0, opts = {}) => {
+    if (c0 && typeof c0 === 'object') {
+      const rawFolder = cleanFolderBase(c0.folder || c0.call || c0.name || c0.id || '')
+      const callName = callId(rawFolder || `call-${ctx.crypto.sha256(JSON.stringify({ t: c0.title || '', d: c0.date || '' })).slice(0, 12)}`)
+      const hasInlineNotes = typeof c0.notes === 'string' || typeof c0.text === 'string' || (c0.minutes && typeof c0.minutes === 'object')
+      let hostSrc = null
+      if (!hasInlineNotes) {
+        try { hostSrc = source(callName, opts) } catch { hostSrc = null }
+      }
+      if (hostSrc) {
+        return {
+          call: callId(hostSrc.id || callName),
+          src: {
+            ...hostSrc,
+            ...(c0.vtt || c0.transcript_vtt ? { vtt: c0.vtt || c0.transcript_vtt } : {}),
+            ...(c0.segments || c0.utterances ? { segments: c0.segments || c0.utterances } : {}),
+            ...(c0.channel ? { channel: c0.channel } : {}),
+            ...(c0.source ? { source: c0.source } : {}),
+            ...(c0.platform ? { platform: c0.platform } : {}),
+            ...(c0.teams ? { teams: c0.teams } : {}),
+          },
+        }
+      }
+      const rawMd = typeof c0.notes === 'string' ? c0.notes : (typeof c0.text === 'string' ? c0.text : '')
+      const parsedMin = c0.minutes && typeof c0.minutes === 'object'
+        ? {
+            ...parseDirectMinutes(rawMd || c0.minutes.body || '', ctx.crypto.sha256),
+            ...c0.minutes,
+            revision: c0.minutes.revision || ctx.crypto.sha256(rawMd || c0.minutes.body || JSON.stringify(c0.minutes)).slice(0, 16),
+          }
+        : parseDirectMinutes(rawMd, ctx.crypto.sha256)
+      const start = c0.started_at || c0.start || null
+      const end = c0.ended_at || c0.end || null
+      const dur = Number(c0.duration_min ?? c0.duration) || (start && end && Date.parse(end) > Date.parse(start) ? Math.round((Date.parse(end) - Date.parse(start)) / 60000) : 0)
+      const rawParts = Array.isArray(c0.participants) ? c0.participants : (Array.isArray(c0.attendees) ? c0.attendees : [])
+      const participants = rawParts.map((p) => (typeof p === 'string' ? { name: p, person: null } : { name: p.name || p.email || '', email: p.email || null, person: p.person || null }))
+      return {
+        call: callName,
+        src: {
+          id: c0.id || `call:${callName}`,
+          stamp: c0.stamp || stampOf(callName),
+          kind: c0.memo || c0.kind === 'memo' ? 'memo' : 'call',
+          title: c0.title || 'Call',
+          date: c0.date || (start ? String(start).slice(0, 10) : today()),
+          started_at: start,
+          ended_at: end,
+          duration_min: dur,
+          app: c0.app || (c0.channel === 'teams' || c0.source === 'teams' || c0.platform === 'teams' || String(c0.id || '').startsWith('meeting:') ? 'teams' : ''),
+          platform: c0.platform || (c0.channel === 'teams' || c0.source === 'teams' ? 'teams' : null),
+          channel: c0.channel || null,
+          source: c0.source || null,
+          teams: c0.teams || null,
+          join_url: c0.join_url || null,
+          online_meeting_id: c0.online_meeting_id || null,
+          memo: !!(c0.memo || c0.kind === 'memo'),
+          link: c0.link || `echo://call/${callName}`,
+          client: typeof c0.client === 'string' ? { id: c0.client, name: c0.client } : (c0.client || null),
+          threads: Array.isArray(c0.threads) ? c0.threads : [],
+          profile: c0.profile ?? null,
+          participants,
+          attendees: participants,
+          minutes: parsedMin,
+          text: rawMd || parsedMin.body || '',
+          transcript: opts.transcript === false ? null : (c0.transcript ?? null),
+          vtt: opts.transcript === false ? null : (c0.vtt || c0.transcript_vtt || null),
+          segments: opts.transcript === false ? null : (c0.segments || c0.utterances || null),
+          chat: opts.chat === false ? [] : (Array.isArray(c0.chat) ? c0.chat : []),
+        },
+      }
+    }
+    const callName = callId(c0)
+    const hostSrc = source(callName, opts)
+    return { call: callId(hostSrc && hostSrc.id ? hostSrc.id : callName), src: hostSrc }
+  }
+
   // ── where a call goes ──
   const openThreads = () => { try { return ctx.echo.read('threads') || [] } catch { return [] } }
   const clientsList = () => { try { return ctx.echo.read('clients') || [] } catch { return [] } }
@@ -6969,23 +7438,164 @@ export function apply(ctx) {
     } catch { /* no index: the name */ }
     return name
   }
+  const callChannelOf = (src, how = {}) => {
+    if (how.channel === 'teams' || how.channel === 'echo') return how.channel
+    if (!src) return 'echo'
+    if (
+      src.channel === 'teams' ||
+      src.source === 'teams' ||
+      src.platform === 'teams' ||
+      String(src.id || '').startsWith('meeting:') ||
+      Boolean(src.teams || src.join_url || src.online_meeting_id || src.teams_id)
+    ) {
+      return 'teams'
+    }
+    return 'echo'
+  }
+  const buildRawTranscriptPayload = (src, how = {}, title = 'Call', date = '') => {
+    const explicitVtt = rsTrim(String(how.vttText || (src && (src.vtt || src.transcript_vtt)) || ''))
+    const srcTr = src && typeof src.transcript === 'string' ? src.transcript : ''
+    const isSrcVtt = !explicitVtt && /^WEBVTT\b/i.test(rsTrimStart(srcTr))
+    if (explicitVtt || isSrcVtt) {
+      const vttBody = `${(explicitVtt || srcTr).replace(/\r\n/g, '\n').replace(/\n+$/, '')}\n`
+      return { ext: '.vtt', content: vttBody }
+    }
+    const utterances = src && Array.isArray(src.segments) && src.segments.length
+      ? src.segments
+      : (src && Array.isArray(src.utterances) && src.utterances.length ? src.utterances : null)
+    const mdBody = formatCallTranscriptMd({
+      title,
+      date,
+      participants: (src && (src.participants || src.attendees)) || [],
+      utterances,
+      text: srcTr,
+    })
+    if (mdBody) return { ext: '.md', content: mdBody }
+    return null
+  }
+  const ensureRawCallTranscript = async (v, src, call, entry, how = {}, dirty = CLEAN, commitMode = 'now') => {
+    const title = rsTrim(String((src && src.title) || '')) || 'Call'
+    const date = (src && (src.date || (src.started_at ? String(src.started_at).slice(0, 10) : ''))) || today()
+    const payload = buildRawTranscriptPayload(src, how, title, date)
+    if (!payload) return { rawRel: null, writtenRaw: [] }
+    const fromId = srcIdOf(call, src && src.stamp)
+    const isRegularFile = (rel) => {
+      if (!rel || pathProblem(rel) !== null) return false
+      const st = statSafe(v, rel)
+      return !!st && st.kind === 'file' && st.real != null
+    }
+    if (entry && typeof entry.raw === 'string' && isRegularFile(entry.raw)) {
+      return { rawRel: entry.raw, writtenRaw: [] }
+    }
+    const l = ledger(v)
+    const prevLedgerHit = Object.entries(l.sources || {}).find(([p, e]) => e && e.from === fromId && e.by === 'transcript' && isRegularFile(p))
+    if (prevLedgerHit) return { rawRel: prevLedgerHit[0], writtenRaw: [] }
+
+    const base = sourcesDirOf(v)
+    const channel = callChannelOf(src, how)
+    const slug = slugify(title) || 'call'
+    const baseStem = fitName(`${date}-${slug}`, payload.ext).replace(/-+$/, '')
+    const baseName = `${baseStem}${payload.ext}`
+    const wantSha = ctx.crypto.sha256(payload.content)
+    const writtenRaw = []
+    const baseExists = (() => { const st = statSafe(v, base); return !!st && st.kind === 'dir' && st.real != null })()
+    const readmeRel = `${base}/README.md`
+    if (!baseExists && pathProblem(readmeRel) === null) {
+      if (v.commit && commitMode !== 'off') {
+        const dReadme = absorbPending(v, await dirtyOf(v, [readmeRel]))
+        for (const p of dReadme.paths) dirty.paths.add(p)
+      }
+      if (!dirty.paths.has(readmeRel)) {
+        const rText = sourcesReadme()
+        try { ctx.fs.write(v.root, readmeRel, rText, { createNew: true }); writtenRaw.push(readmeRel) } catch (e) { if (!/is there already/.test(errText(e))) throw e }
+      }
+    }
+    let chosen = null
+    for (let k = 1; k < 1000 && chosen === null; k++) {
+      const cand = `${base}/${channel}/${k === 1 ? baseName : `${baseStem} (${k})${payload.ext}`}`
+      if (pathProblem(cand) !== null) throw new Error(pathProblem(cand))
+      const st = statSafe(v, cand, { sha: true })
+      if (st) {
+        if (st.kind === 'link' || st.real == null || st.kind !== 'file') continue
+        if (st.sha === wantSha) {
+          chosen = cand
+          break
+        }
+        // Write-once immutable: never overwrite an existing raw_inbox file with different content
+        continue
+      }
+      const existingEntry = l.sources && l.sources[cand]
+      if (existingEntry && existingEntry.from && existingEntry.from !== fromId) continue
+      if (v.commit && commitMode !== 'off') {
+        const dCand = absorbPending(v, await dirtyOf(v, [cand]))
+        for (const p of dCand.paths) dirty.paths.add(p)
+      }
+      try {
+        ctx.fs.write(v.root, cand, payload.content, { createNew: true })
+        writtenRaw.push(cand)
+        chosen = cand
+      } catch (e) {
+        if (!/is there already/.test(errText(e))) throw e
+      }
+    }
+    if (!chosen) throw new Error(`no free name for ${baseName} in ${base}/${channel}/`)
+    if (!vaultPath(v, 'sources') && !(v.detected && v.detected.sources)) {
+      change((vs) => { const w = vs.find((x) => x.id === v.id); if (w) { w.detected = { ...(w.detected || {}), sources: base }; indexes.delete(v.id) } })
+    }
+    const finalSha = (statSafe(v, chosen, { sha: true }) || {}).sha || wantSha
+    updateLedger(v, (x) => {
+      if (!x.sources[chosen]) {
+        x.sources[chosen] = { sha256: finalSha, added: new Date().toISOString(), by: 'transcript', state: 'done', from: fromId }
+      }
+    })
+    return { rawRel: chosen, writtenRaw }
+  }
   // The facts of a call's note from Echo's source (`echo.read('source')`), and the note's text.
   const noteOf = async (v, src, call, opts = {}) => {
     const title = rsTrim(String(src.title || '')) || 'Call'
     const date = src.date || (src.started_at ? String(src.started_at).slice(0, 10) : today())
     const minutes = src.minutes || {}
-    const summary = noteSummary(minutes)
+    const summary = clampSummary220(noteSummary(minutes))
     const transcript = opts.transcript ? (src.transcript || null) : null
     const chat = opts.chat ? chatPart(src.chat) : ''
     const threads = (src.threads || []).map((t) => (typeof t === 'string' ? t : t.name)).filter(Boolean)
+    const twinV2 = !!opts.twinV2
+    const baseTag = tagOf(v)
+    let tags = [baseTag]
+    let matchedTopics = []
+    if (twinV2) {
+      const knDir = vaultPath(v, 'pages') || (v.detected && v.detected.pages) || ''
+      const tagRel = tagTaxonomy((v.detected && v.detected.taxonomies) || []) || relJoin(knDir, 'TAG_TAXONOMY.md')
+      const taxText = tagRel ? readSafe(v, tagRel) : null
+      const termsRel = relJoin(knDir, 'TERMS_TAXONOMY.md')
+      const termsText = termsRel ? (readSafe(v, termsRel) || '') : ''
+      tags = inferTwinDomainTags({
+        title,
+        summary,
+        body: minutes.body || '',
+        meetingTagName: baseTag,
+        taxonomyText: taxText,
+        termsText,
+      })
+      try {
+        const ix = opts.ix || await index(v)
+        const topicRecs = [...ix.recs.values()]
+          .filter((r) => r.p.startsWith('topics/') && !isStructuralPage(r.p, 'INDEX.md', null, { twinV2: true }))
+          .map((r) => new Page677(r))
+        matchedTopics = matchTwinTopics(topicRecs, { title, summary, tags, body: minutes.body || '' }, termsText)
+      } catch { /* no index yet */ }
+    }
+    const rawList = opts.rawRel ? [opts.rawRel] : []
     const text = noteText({
-      title, date, meeting: meetingOf(title, src.app, src.memo || src.kind === 'memo'), tag: tagOf(v),
+      title, date, meeting: meetingOf(title, src.app, src.memo || src.kind === 'memo'), tag: baseTag, tags,
       participants: src.participants || src.attendees || [], duration: src.duration_min || 0,
+      ...(rawList.length ? { raw: rawList } : {}),
+      ...(matchedTopics.length ? { related: matchedTopics } : {}),
       client: await clientLink(v, src.client && src.client.name), threads,
       link: src.link || `echo://call/${call}`, call, summary, body: minutes.body || '',
       transcript: transcript === null ? null : transcript, chat,
     })
-    return { title, date, summary, text, duration: src.duration_min || 0, revision: minutes.revision || null }
+    return { title, date, summary, tags, matchedTopics, text, duration: src.duration_min || 0, revision: minutes.revision || null }
   }
   // A path not taken yet: `base`, else `-2`, `-3`… (export.rs `free_name`).
   const freeNote = (v, base) => {
@@ -7371,43 +7981,80 @@ export function apply(ctx) {
     if (!keys.size) return null
     try { return await writePeople(v, { ...opts, keys, commit: 'with', run: opts.run || {} }) } catch (e) { ctx.log(`person pages of ${v.id}: ${errText(e)}`); return null }
   }
-  // Save a call's minutes into vault `v`. `how`: {manual, new, replace, anyway, stem, transcript, chat};
+  const resolveTranscriptModeForSave = (v, twinV2, how = {}) => {
+    if (how.transcriptMode != null && how.transcriptMode !== '') {
+      const m0 = String(how.transcriptMode).trim() === 'off' ? 'none' : String(how.transcriptMode).trim()
+      if (!TRANSCRIPT_MODES.includes(m0)) throw new Error('transcriptMode: raw_link, inline or none')
+      return m0
+    }
+    if (how.transcript != null) {
+      if (!how.transcript) return 'none'
+      return twinV2 && effectiveTranscriptMode(v, true) !== 'inline' ? 'raw_link' : 'inline'
+    }
+    return effectiveTranscriptMode(v, twinV2)
+  }
+  // Save a call's minutes into vault `v`. `how`: {manual, new, replace, anyway, stem, transcript, transcriptMode, vttText, compileTopics, channel, directSrc, chat};
   // `commit`: 'now' (a command: one commit), 'quiet' (the rule's: one commit per quiet window), 'later' (past minutes:
-  // the caller's one commit). → {vault, path, state, index, commit, paths (to commit)}.
-  const saveInto = async (call, v, how = {}, commitMode = 'now') => {
+  // the caller's one commit). → {vault, path, rawPath?, state, index, commit, paths (to commit)}.
+  const saveInto = async (call0, v, how = {}, commitMode = 'now') => {
     if (!available(v)) throw new Error(`the vault's folder isn't there: ${v.root}`)
     if (hiddenText(v.root)) throw new Error(hiddenText(v.root))
     const manual = !!how.manual
-    const transcript = how.transcript != null ? !!how.transcript : v.minutes.transcript
+    const twinV2 = isTwinV2Now(v)
+    const trMode = resolveTranscriptModeForSave(v, twinV2, how)
+    const needTranscript = trMode !== 'none'
     const chat = how.chat != null ? !!how.chat : v.minutes.chat
-    const src = source(call, { transcript, chat })
+    const resolved = how.directSrc ? { call: callId(call0), src: how.directSrc } : resolveCallInput(call0, { transcript: needTranscript, chat })
+    const call = resolved.call
+    const src = resolved.src
     // The call's record claimed before anything is written (never another call's, never one that can't be read).
     claimKey(call, src.stamp, true)
     if (!sameProfile(src.profile, v) && (!manual || !how.anyway)) throw mismatch(src.profile, v)
     const anyway = !sameProfile(src.profile, v)
-    const n = await noteOf(v, src, call, { transcript, chat })
-    const entry = callRec(call).saved.find((e) => e.vault === v.id) || null
+    const entry = callRec(call, src.stamp).saved.find((e) => e.vault === v.id) || null
     const notesDir = notesDirOf(v)
     const naming = vaultPath(v, 'naming') || DATE_SLUG
-    const indexRel = vaultPath(v, 'index')
+    const indexRel = effectiveIndexRel(v)
     const logRel = logOf(v)
     const mine = entry && !how.new ? statSafe(v, entry.path, { sha: true }) : null
+    // If an existing note was hand-edited by the user and `replace` was not requested, keep it before touching raw_inbox/.
+    if (mine && mine.kind === 'file') {
+      const preNow = readPage(v, entry.path, mine)
+      if (preNow.sha !== entry.sha256 && !how.replace) {
+        // Still check if it matches what we'd write now before marking kept: only when entry.sha256 differed from disk!
+        updateRec(call, (r) => { const x = r.saved.find((e) => e.vault === v.id); if (x) x.state = 'kept' }, src.stamp)
+        return { vault: v.id, path: entry.path, ...(entry.raw ? { rawPath: entry.raw } : {}), state: 'kept', index: 'listed', commit: 'off', paths: [] }
+      }
+    }
     // git first: from the check that the note is as Echo left it to the write, nothing slow runs.
-    const cands = [mine && mine.kind === 'file' ? entry.path : null, indexRel, logRel].filter(Boolean)
+    const cands = [mine && mine.kind === 'file' ? entry.path : null, ...(twinV2 ? [] : [indexRel, logRel])].filter(Boolean)
     const dirty = v.commit && commitMode !== 'off' ? await dirtyOf(v, cands) : { paths: new Set(), why: null }
     absorbPending(v, dirty)
     // In a batch (past minutes), a file an earlier save of the batch wrote, unchanged since, is Echo's too.
     if (how.batch && dirty.paths.size) for (const [p, it] of how.batch) if (dirty.paths.has(p) && it.sha && (statSafe(v, p, { sha: true }) || {}).sha === it.sha) dirty.paths.delete(p)
+
+    let rawRel = null, writtenRaw = []
+    if (trMode === 'raw_link') {
+      const rawOut = await ensureRawCallTranscript(v, src, call, entry, how, dirty, commitMode)
+      rawRel = rawOut.rawRel
+      writtenRaw = rawOut.writtenRaw
+    }
+
+    const n = await noteOf(v, src, call, { transcript: trMode === 'inline', chat, twinV2, rawRel })
     let rel, state, was = null
     if (mine && mine.kind === 'file') {
       rel = entry.path
       const now = readPage(v, rel, mine)
-      if (now.sha === ctx.crypto.sha256(n.text)) return { vault: v.id, path: rel, state: 'unchanged', index: 'listed', commit: entry.commit || 'off', paths: [] }
-      if (now.sha !== entry.sha256 && !how.replace) {
-        updateRec(call, (r) => { const x = r.saved.find((e) => e.vault === v.id); if (x) x.state = 'kept' })
-        return { vault: v.id, path: rel, state: 'kept', index: 'listed', commit: 'off', paths: [] }
+      if (now.sha === ctx.crypto.sha256(n.text) && !writtenRaw.length) {
+        return { vault: v.id, path: rel, ...(rawRel ? { rawPath: rawRel } : {}), state: 'unchanged', index: 'listed', commit: entry.commit || 'off', paths: [] }
       }
-      ctx.fs.write(v.root, rel, n.text, { ifSha: now.sha })
+      if (now.sha !== entry.sha256 && !how.replace) {
+        updateRec(call, (r) => { const x = r.saved.find((e) => e.vault === v.id); if (x) x.state = 'kept' }, src.stamp)
+        return { vault: v.id, path: rel, ...(rawRel ? { rawPath: rawRel } : {}), state: 'kept', index: 'listed', commit: 'off', paths: [] }
+      }
+      if (now.sha !== ctx.crypto.sha256(n.text)) {
+        ctx.fs.write(v.root, rel, n.text, { ifSha: now.sha })
+      }
       state = 'updated'
       was = now.utf8 ? now.text : null
     } else {
@@ -7422,35 +8069,66 @@ export function apply(ctx) {
     }
     // A batch (past minutes) clears the vault's index once, after it.
     if (commitMode !== 'later') indexes.delete(v.id)
-    const written = [rel]
-    // The index row, the index read just now.
-    let row
-    if (!indexRel) row = 'skipped: the vault has no index'
-    else {
-      const ist = statSafe(v, indexRel, { sha: true })
-      const itext = ist && ist.kind === 'file' && ist.real != null ? readPage(v, indexRel, ist) : null
-      if (!itext || !itext.utf8) row = 'skipped: the index can\'t be read'
-      else {
-        const got = catalogInsert(itext.text, relativeTo(indexRel, notesDir), relativeTo(indexRel, rel), rowDesc(n.duration, n.title, n.summary), n.date, today())
-        if (got.already) row = 'listed'
-        else if (got.error) row = `skipped: ${got.error}`
-        else {
-          try { ctx.fs.write(v.root, indexRel, withLineEndings(itext.text, got.text), { ifSha: itext.sha }); written.push(indexRel); row = 'added' } catch (e) { row = `skipped: ${errText(e)}` }
-        }
-      }
-    }
-    // The vault's log, when it keeps one.
-    if (logRel) {
-      const lst = statSafe(v, logRel)
-      if (lst && lst.kind === 'file' && lst.real != null) {
-        const old = readSafe(v, logRel, 4 << 20)
-        const line = `- ${today()} · ${state === 'updated' ? 'changed' : 'added'} · ${logText(rel)} · minutes of "${logText(n.title)}" from Echo`
-        try { ctx.fs.append(v.root, logRel, `${old && old !== '' && !old.endsWith('\n') ? '\n' : ''}${line}`); written.push(logRel) } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
-      }
-    }
+    const written = [...writtenRaw]
+    if (!written.includes(rel)) written.push(rel)
+
     // Its participants' person pages, in this note's batch and commit (when the vault's minutes are Automatic).
     const pp = await participantsPeople(v, src, { checked: new Set(cands), batch: how.batch, later: commitMode === 'later' })
     if (pp) { for (const p of pp.written) if (!written.includes(p)) written.push(p); for (const p of pp.dirty) dirty.paths.add(p) }
+
+    let row
+    if (twinV2) {
+      const pageRel = toPageRel(v, rel) ?? rel
+      const logEntry = `${today()} ${state === 'updated' ? 'updated' : 'added'}: ${pageRel}${rawRel ? ` (raw: ${rawRel})` : ''} — "${logText(n.title)}"`
+      const kbRes = await kbIndexVault(ctx, v, null, {
+        logEntry,
+        today: today(),
+        cleanPaths: new Set(written),
+        dirtyCheck: async (rels) => {
+          if (!v.commit || commitMode === 'off' || !rels.length) return CLEAN
+          const d = absorbPending(v, await dirtyOf(v, rels))
+          if (how.batch && d.paths.size) {
+            for (const [p, it] of how.batch) {
+              if (d.paths.has(p) && it.sha && (statSafe(v, p, { sha: true }) || {}).sha === it.sha) d.paths.delete(p)
+            }
+          }
+          for (const p of d.paths) dirty.paths.add(p)
+          if (d.why && !dirty.why) dirty.why = d.why
+          return d
+        },
+      })
+      for (const p of kbRes.written) if (!written.includes(p)) written.push(p)
+      indexes.delete(v.id)
+      try { ctx.store.remove(ixPath(v.id)) } catch { /* none */ }
+      healthHeld.delete(v.id)
+      row = kbRes.written.length ? 'added' : 'listed'
+    } else {
+      // The index row, the index read just now (`twin@1` / `CATALOG.md` table vaults).
+      if (!indexRel) row = 'skipped: the vault has no index'
+      else {
+        const ist = statSafe(v, indexRel, { sha: true })
+        const itext = ist && ist.kind === 'file' && ist.real != null ? readPage(v, indexRel, ist) : null
+        if (!itext || !itext.utf8) row = 'skipped: the index can\'t be read'
+        else {
+          const got = catalogInsert(itext.text, relativeTo(indexRel, notesDir), relativeTo(indexRel, rel), rowDesc(n.duration, n.title, n.summary), n.date, today())
+          if (got.already) row = 'listed'
+          else if (got.error) row = `skipped: ${got.error}`
+          else {
+            try { ctx.fs.write(v.root, indexRel, withLineEndings(itext.text, got.text), { ifSha: itext.sha }); written.push(indexRel); row = 'added' } catch (e) { row = `skipped: ${errText(e)}` }
+          }
+        }
+      }
+      // The vault's log, when it keeps one.
+      if (logRel) {
+        const lst = statSafe(v, logRel)
+        if (lst && lst.kind === 'file' && lst.real != null) {
+          const old = readSafe(v, logRel, 4 << 20)
+          const line = `- ${today()} · ${state === 'updated' ? 'changed' : 'added'} · ${logText(rel)} · minutes of "${logText(n.title)}" from Echo`
+          try { ctx.fs.append(v.root, logRel, `${old && old !== '' && !old.endsWith('\n') ? '\n' : ''}${line}`); if (!written.includes(logRel)) written.push(logRel) } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
+        }
+      }
+    }
+
     const clean = written.filter((p) => !dirty.paths.has(p))
     const items = v.commit ? shaItems(v, clean) : []
     let commit
@@ -7469,10 +8147,43 @@ export function apply(ctx) {
         q.calls.push({ call, title: n.title, date: n.date, path: rel })
       })
     }
-    changed(v, rel, 'minutes', call, was, n.text, commitId(commit), written.slice(1))
-    const entryOut = { vault: v.id, path: rel, sha256: ctx.crypto.sha256(n.text), at: new Date().toISOString(), how: manual ? 'manual' : 'auto', state, index: row, commit, anyway: anyway || !!(entry && entry.anyway), revision: n.revision }
-    updateRec(call, (r) => { r.saved = r.saved.filter((e) => e.vault !== v.id); r.saved.push(entryOut); r.failed = r.failed.filter((f) => f.vault !== v.id) })
-    return { vault: v.id, path: rel, state, index: row, commit, paths: v.commit ? clean : [], items, ...(pp ? { people: { added: pp.added, changed: pp.changed, unchanged: pp.unchanged } } : {}) }
+    changed(v, rel, 'minutes', call, was, n.text, commitId(commit), written.filter((p) => p !== rel))
+    const entryOut = {
+      vault: v.id,
+      path: rel,
+      ...(rawRel ? { raw: rawRel } : {}),
+      sha256: ctx.crypto.sha256(n.text),
+      at: new Date().toISOString(),
+      how: manual ? 'manual' : 'auto',
+      state,
+      index: row,
+      commit,
+      anyway: anyway || !!(entry && entry.anyway),
+      revision: n.revision,
+    }
+    updateRec(call, (r) => { r.saved = r.saved.filter((e) => e.vault !== v.id); r.saved.push(entryOut); r.failed = r.failed.filter((f) => f.vault !== v.id) }, src.stamp)
+
+    const shouldCompile = how.compileTopics != null ? !!how.compileTopics : effectiveCompileTopics(v)
+    if (twinV2 && shouldCompile && Array.isArray(n.matchedTopics) && n.matchedTopics.length) {
+      const topicsToCompile = [...n.matchedTopics]
+      Promise.resolve().then(async () => {
+        for (const topicPath of topicsToCompile) {
+          try { await own.compile_topic({ id: v.id, path: topicPath, wait: false }) } catch (err) { ctx.log(`compile_topic ${v.id}:${topicPath}: ${errText(err)}`) }
+        }
+      }).catch((err) => ctx.log(`compile_topic ${v.id}: ${errText(err)}`))
+    }
+
+    return {
+      vault: v.id,
+      path: rel,
+      ...(rawRel ? { rawPath: rawRel } : {}),
+      state,
+      index: row,
+      commit,
+      paths: v.commit ? clean : [],
+      items,
+      ...(pp ? { people: { added: pp.added, changed: pp.changed, unchanged: pp.unchanged } } : {}),
+    }
   }
   const failed = (call, v, e, { batch = false } = {}) => {
     updateRec(call, (r) => { r.failed = r.failed.filter((f) => f.vault !== v.id); r.failed.push({ vault: v.id, at: new Date().toISOString(), error: errText(e) }) })
@@ -7793,14 +8504,36 @@ export function apply(ctx) {
       return { saved: [], queued: [], refused: errText(e), retry: !!e.retry }
     }
     if (ctx.inbox) { try { ctx.inbox.clear(`minutes-of:${call}`.slice(0, 80)) } catch { /* none */ } }
+    const qHit = findQueuedCall({ ...p, call })
+    if (qHit && (qHit.entry.mode === 'skip' || !Array.isArray(qHit.entry.vaultIds) || !qHit.entry.vaultIds.length)) {
+      updateRec(call, (r) => { r.choice = 'none' }, p.stamp)
+      clearQueuedCall(qHit.key)
+      return { saved: [], queued: [] }
+    }
     const rec = { ...EMPTY_REC, ...(readJson(recFile(key), null) || {}) }
     const route = routeOf(p.threads || [])
     const out = { saved: [], queued: [] }
-    for (const v of targetsOf(rec, route, p.profile)) {
-      const e = rec.saved.find((x) => x.vault === v.id)
-      // A note saved by hand isn't updated by itself; a note the user deleted isn't put back; a catch-up never redoes.
-      if (e && (catchUp || e.how !== 'auto' || !statSafe(v, e.path))) continue
-      try { out.saved.push(await saveMinutes(call, v, {}, 'quiet')) } catch (err) { ctx.log(`minutes of ${call} → ${v.id}: ${errText(err)}`) }
+    if (qHit && qHit.entry.mode === 'arm' && Array.isArray(qHit.entry.vaultIds) && qHit.entry.vaultIds.length) {
+      const vs = load()
+      for (const vid of qHit.entry.vaultIds) {
+        const v = vs.find((x) => x.id === vid)
+        if (!v) continue
+        try {
+          out.saved.push(await saveMinutes(call, v, {
+            anyway: true,
+            ...(qHit.entry.transcriptMode ? { transcriptMode: qHit.entry.transcriptMode } : {}),
+            ...(typeof qHit.entry.compileTopics === 'boolean' ? { compileTopics: qHit.entry.compileTopics } : {}),
+          }, 'quiet'))
+        } catch (err) { ctx.log(`minutes of ${call} → ${v.id}: ${errText(err)}`) }
+      }
+      clearQueuedCall(qHit.key)
+    } else {
+      for (const v of targetsOf(rec, route, p.profile)) {
+        const e = rec.saved.find((x) => x.vault === v.id)
+        // A note saved by hand isn't updated by itself; a note the user deleted isn't put back; a catch-up never redoes.
+        if (e && (catchUp || e.how !== 'auto' || !statSafe(v, e.path))) continue
+        try { out.saved.push(await saveMinutes(call, v, {}, 'quiet')) } catch (err) { ctx.log(`minutes of ${call} → ${v.id}: ${errText(err)}`) }
+      }
     }
     if (rec.choice !== 'none') {
       for (const x of route.vaults) {
@@ -8002,29 +8735,74 @@ export function apply(ctx) {
     updateRec(call, (r) => { r.choice = choice })
     return { call, choice }
   })
-  // Save a call's minutes into a vault (its route's when one, else `vault`): the user's command — across AI profiles only
-  // with `anyway`; a note the user changed is kept unless `replace`, or a new one beside it with `new`.
-  ctx.command('save_minutes', async ({ call: c, vault, anyway, replace, new: asNew, stem, transcript, chat }) => {
-    const call = callId(c)
+  // Save a call's minutes into a vault (its route's when one, else `vault` / `vaultId` / `vaults`): the user's command —
+  // across AI profiles only with `anyway`; a note the user changed is kept unless `replace`, or a new one beside it with `new`.
+  own('save_minutes', async ({ call: c, vault, vaultId, vaults, anyway, replace, new: asNew, stem, transcript, transcriptMode, vttText, compileTopics, chat, channel } = {}) => {
+    const isDirectObj = c && typeof c === 'object'
+    const preResolved = isDirectObj ? resolveCallInput(c, { transcript: true, chat: chat != null ? !!chat : true }) : null
+    const call = preResolved ? preResolved.call : callId(c)
+    const singleTarget = vault || vaultId
     let ids
-    if (vault) ids = [find(load(), vault).id]
-    else {
-      const src = source(call, { transcript: false, chat: false })
-      ids = routeOf(src.threads).vaults.map((x) => x.id)
+    if (Array.isArray(vaults) && vaults.length) {
+      ids = [...new Set(vaults.map((x) => find(load(), x).id))]
+    } else if (singleTarget) {
+      ids = [find(load(), singleTarget).id]
+    } else {
+      const qHit = findQueuedCall(c)
+      if (qHit && qHit.entry.mode === 'arm' && Array.isArray(qHit.entry.vaultIds) && qHit.entry.vaultIds.length) {
+        ids = qHit.entry.vaultIds.map((x) => find(load(), x).id)
+      } else {
+        const src = preResolved ? preResolved.src : source(call, { transcript: false, chat: false })
+        ids = routeOf(src.threads).vaults.map((x) => x.id)
+      }
       if (!ids.length) throw new Error('this call has no vault: set one on its thread or client, or a default vault, or name one')
     }
     const out = []
     for (const id of ids) {
       const v = find(load(), id)
       try {
-        const { paths, items, ...s } = await saveMinutes(call, v, { manual: true, anyway: !!anyway, replace: !!replace, new: !!asNew, stem, transcript, chat }, 'now')
+        const { paths, items, ...s } = await saveMinutes(
+          call,
+          v,
+          {
+            manual: true,
+            anyway: !!anyway,
+            replace: !!replace,
+            new: !!asNew,
+            stem,
+            transcript,
+            transcriptMode,
+            vttText,
+            compileTopics,
+            chat,
+            channel,
+            ...(preResolved ? { directSrc: preResolved.src } : {}),
+          },
+          'now'
+        )
         out.push(s)
       } catch (e) {
         if (!e.mismatch) throw e
         out.push({ vault: v.id, state: 'mismatch', error: errText(e), mismatch: e.mismatch })
       }
     }
-    return vault ? out[0] : { saved: out }
+    clearQueuedCall(c)
+    if (singleTarget && !Array.isArray(vaults)) return out[0]
+    if (Array.isArray(vaults)) return { ...(out[0] || {}), saved: out }
+    return { saved: out }
+  })
+  own('save_call_smart', (args = {}) => {
+    const next = { ...(args || {}) }
+    if (next.transcriptMode == null && next.transcript == null) {
+      const tid = next.vault || next.vaultId
+      if (tid) {
+        try {
+          const v = find(load(), tid)
+          if (available(v) && isTwinV2Now(v) && !(v.minutes && v.minutes.transcript_mode)) next.transcriptMode = 'raw_link'
+        } catch { /* save_minutes handles validation */ }
+      }
+    }
+    return own.save_minutes(next)
   })
   // What the call's page shows: its record, the vaults that will take it, the ones offering an update (stale).
   ctx.command('call_state', ({ call: c, threads, profile }) => {
@@ -8035,6 +8813,7 @@ export function apply(ctx) {
     const route = routeOf(src ? src.threads : threads || [])
     const rec = callRec(call)
     const vs = load()
+    const qHit = findQueuedCall(c)
     const nameOf = (id) => (vs.find((v) => v.id === id) || {}).name || id
     const saved = rec.saved.map((e) => {
       const v = vs.find((x) => x.id === e.vault)
@@ -8042,9 +8821,13 @@ export function apply(ctx) {
       return { ...e, name: nameOf(e.vault), exists: !!st, changed: !!st && st.sha !== e.sha256 }
     })
     const revision = src && src.minutes ? src.minutes.revision : null
+    const effTargets = qHit
+      ? (qHit.entry.mode === 'skip' ? [] : vs.filter((v) => (qHit.entry.vaultIds || []).includes(v.id)))
+      : targetsOf(rec, route, p)
     return {
       call, choice: rec.choice, minutes: !!src, profile: profileOf(p), revision,
-      targets: targetsOf(rec, route, p).map((v) => ({ id: v.id, name: v.name, available: available(v) })),
+      queued: qHit ? formatQueuedCall(qHit.entry) : null,
+      targets: effTargets.map((v) => ({ id: v.id, name: v.name, available: available(v) })),
       routed: route.vaults.map((x) => ({ id: x.id, name: x.vault.name, from: x.from, why: why(x), mode: x.vault.minutes.mode, profile_ok: sameProfile(p, x.vault) })),
       saved,
       kept: saved.filter((e) => e.state === 'kept' || (e.exists && e.changed)).map((e) => e.vault),
@@ -8057,24 +8840,44 @@ export function apply(ctx) {
   own('minutes_preview', async ({ call: c, vault, id, stem }) => {
     const call = callId(c)
     const v = find(load(), vault || id)
-    const src = source(call, { transcript: false, chat: false })
-    const n = await noteOf(v, src, call, {})
+    const twinV2 = available(v) ? isTwinV2Now(v) : v.template === TWIN
+    const trMode = effectiveTranscriptMode(v, twinV2)
+    const src = source(call, { transcript: trMode !== 'none', chat: false })
+    let rawPreviewPath = null
+    if (trMode === 'raw_link') {
+      const title0 = rsTrim(String(src.title || '')) || 'Call'
+      const date0 = src.date || (src.started_at ? String(src.started_at).slice(0, 10) : today())
+      const payload = buildRawTranscriptPayload(src, {}, title0, date0)
+      if (payload) {
+        const slug0 = slugify(title0) || 'call'
+        const stem0 = fitName(`${date0}-${slug0}`, payload.ext).replace(/-+$/, '')
+        rawPreviewPath = `${sourcesDirOf(v)}/${callChannelOf(src)}/${stem0}${payload.ext}`
+      }
+    }
+    const n = await noteOf(v, src, call, { twinV2, rawRel: rawPreviewPath })
     const notesDir = notesDirOf(v)
     const naming = vaultPath(v, 'naming') || DATE_SLUG
     const mine = callRec(call).saved.find((e) => e.vault === v.id)
     const rel = mine && statSafe(v, mine.path) ? mine.path : freeNote(v, `${notesDir}/${noteFileName(naming, n.date, n.title, stem)}`)
-    const indexRel = vaultPath(v, 'index')
+    const indexRel = effectiveIndexRel(v)
     let row = null
-    if (indexRel) {
+    if (twinV2) {
+      let s = `${n.date ? `- ${n.date} ` : '- '}[${oneLine(n.title)}](${kbLink(rel.split('/').pop())})`
+      if (n.summary) s += ` — ${oneLine(n.summary)}`
+      if (Array.isArray(n.tags) && n.tags.length > 1) s += ` \`${n.tags.slice(1).join(', ')}\``
+      row = s
+    } else if (indexRel) {
       const old = readSafe(v, indexRel)
       const got = old === null ? null : catalogInsert(old, relativeTo(indexRel, notesDir), relativeTo(indexRel, rel), rowDesc(n.duration, n.title, n.summary), n.date, today())
       if (got && got.text) { const before = new Set(textLines(old)); row = textLines(got.text).find((l) => !before.has(l) && rsTrimStart(l).startsWith('|')) || null }
     }
     const g = await gitInfo(v)
     return {
-      vault: v.id, path: rel, stem: rel.split('/').pop().replace(/\.md$/, ''), index: indexRel, row, commit: v.commit, branch: g.repo ? g.branch : null,
+      vault: v.id, path: rel, stem: rel.split('/').pop().replace(/\.md$/, ''), index: twinV2 ? `${notesDir}/INDEX.md` : indexRel, row, commit: v.commit, branch: g.repo ? g.branch : null,
       profile_ok: sameProfile(src.profile, v), call_profile: profileOf(src.profile), vault_profile: profileOf(v.profile),
-      transcript: v.minutes.transcript, chat: v.minutes.chat, exists: !!statSafe(v, rel), note: n.text, title: n.title,
+      transcript: v.minutes.transcript, transcript_mode: trMode, twin_v2: twinV2, raw_path: rawPreviewPath,
+      matched_topics: n.matchedTopics || [], compile_topics: effectiveCompileTopics(v),
+      chat: v.minutes.chat, exists: !!statSafe(v, rel), note: n.text, title: n.title,
       // An Automatic vault keeps its people's pages with each note: said only when a participant would be written there.
       people: await (async () => { try { return (await notePeopleOf(v, src, {})).length > 0 } catch { return false } })(),
     }
@@ -8283,7 +9086,7 @@ export function apply(ctx) {
   // there only when the plugin's setting says "vault"; "global" offers it for the user's own Claude Code on their click
   // (the window half's `ctx.claude.installSkill`). Obsidian's settings for its pages folder, `knowledge/.obsidian/*.json`,
   // too (Echo #781: `.obsidian` at any depth). Whatever an Echo still refuses is left out and said so.
-  ctx.command('new_vault', async ({ name: n0, folder: f0, pick, preset, git, minutes }) => {
+  ctx.command('new_vault', async ({ name: n0, folder: f0, pick, preset, git, minutes, make_default: makeDef, is_default: isDef }) => {
     if (preset != null && preset !== '' && preset !== 'twin') throw new Error('preset: twin')
     const folder = f0 || pick
     const name = rsTrim(String(n0 || '')).slice(0, 80)
@@ -8328,13 +9131,19 @@ export function apply(ctx) {
         }
       } catch (e) { gitState = /isn't installed/.test(errText(e)) ? 'no git' : `skipped: ${errText(e)}` }
     }
+    let wasEmpty = false
     const id = change((vs) => {
       const p2 = folderProblem(picked, vs, dataDir())
       if (p2) throw new Error(p2)
+      wasEmpty = vs.length === 0
       const v = normalizeVault({ schema: SCHEMA, id: uniqueId(name, vs.map((x) => x.id)), name, root: picked, state: 'analysing', added_at: new Date().toISOString(), structure: 'confirmed', commit: gitState === 'committed', template: TWIN, minutes: { mode } })
       vs.push(v)
       return v.id
     })
+    const wantDef = makeDef ?? isDef
+    if (wantDef === true || (!ctx.terminal && wantDef !== false && wasEmpty && !prefs().default)) {
+      ctx.store.update('prefs.json', (text) => JSON.stringify({ ...prefsFrom(text), default: id }, null, 2))
+    }
     try { await redetect(id) } catch (e) { ctx.log(`detect ${id}: ${errText(e)}`) }
     record(vaultOf(id), { at: new Date().toISOString(), path: '', kind: 'new', by: 'starter', ref: TWIN, plus: lines, minus: 0, commit: first })
     analyse(id).catch(() => {})
@@ -8351,15 +9160,37 @@ export function apply(ctx) {
   // {name, threads, client, profile, notes}).
   ctx.command('call_knowledge', ({ call: c0 }) => {
     const c = c0 && typeof c0 === 'object' ? c0 : { name: c0 }
-    const call = callId(c.name)
+    const rawName = cleanFolderBase(c.name || c.call || c.folder || c.id || '')
+    const call = rawName ? callId(rawName) : ''
     let src = null
-    if (c.notes !== false) { try { src = source(call, { transcript: false, chat: false }) } catch { /* no minutes yet */ } }
+    if (call && !call.startsWith('meeting:') && c.notes !== false) {
+      try { src = source(call, { transcript: false, chat: false }) } catch { /* no minutes yet */ }
+    }
     const p = src ? src.profile : c.profile ?? null
     const route = routeOf(src ? src.threads : (c.threads || []))
-    const rec = callRec(call, c.stamp)
+    const rec = call && !call.startsWith('meeting:') ? callRec(call, c.stamp) : { ...EMPTY_REC }
+    const qHit = findQueuedCall(c0)
     const ps = profilesNow()
     const vs = load()
-    const vaults = vs.map((v) => ({ id: v.id, name: v.name, available: available(v), profile: profileOf(v.profile, ps), mode: v.minutes.mode }))
+    const rawDef = prefs().default
+    const defId = rawDef && vs.some((x) => x.id === rawDef) ? rawDef : null
+    const vaults = vs.map((v) => {
+      const there = available(v)
+      const schema = vaultSchemaOf(v, there)
+      const twinV2 = schema === 'twin@2'
+      return {
+        id: v.id,
+        name: v.name,
+        available: there,
+        profile: profileOf(v.profile, ps),
+        mode: v.minutes.mode,
+        schema,
+        healthScore: cachedHealthScore(v),
+        transcriptMode: effectiveTranscriptMode(v, twinV2),
+        compileTopics: effectiveCompileTopics(v),
+        isDefault: defId === v.id,
+      }
+    })
     const revision = src && src.minutes ? src.minutes.revision : null
     const stale = rec.saved.filter((e) => {
       if (e.how !== 'manual' || !revision || !e.revision || e.revision === revision) return false
@@ -8368,8 +9199,14 @@ export function apply(ctx) {
       return !!st && st.sha === e.sha256
     }).map((e) => e.vault)
     const f = rec.failed[rec.failed.length - 1]
+    const effTargets = qHit
+      ? (qHit.entry.mode === 'skip' ? [] : vs.filter((v) => (qHit.entry.vaultIds || []).includes(v.id)))
+      : targetsOf(rec, route, p)
     return {
-      vaults, targets: targetsOf(rec, route, p).map((v) => ({ id: v.id, name: v.name })),
+      vaults,
+      defaultVaultId: defId,
+      queued: qHit ? formatQueuedCall(qHit.entry) : null,
+      targets: effTargets.map((v) => ({ id: v.id, name: v.name })),
       // Where its thread, client or the default route it, whatever their mode or profile (the Save sheet's first choice).
       routed: route.vaults.map((x) => x.id),
       record: { saved: rec.saved, choice: rec.choice }, stale,
@@ -9342,7 +10179,7 @@ export function apply(ctx) {
       return { run, topic: rel, behind: behindVaultRels, p }
     } catch (e) { dropRunLock(ingLock(v.id), run); throw e }
   }
-  ctx.command('compile_topic', async ({ id, path, wait }) => {
+  own('compile_topic', async ({ id, path, wait }) => {
     const v = vaultOf(id)
     if (hiddenText(v.root)) throw new Error(hiddenText(v.root))
     const s = await compileTopicStart(v, path)

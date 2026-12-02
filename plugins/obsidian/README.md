@@ -33,13 +33,21 @@ with it and what to leave alone. You correct the description, and from then on C
   committed yet); a commit of just that file when the vault's `commit` is on; and a line in the vault's activity log
   for every change Echo makes.
 - **Each vault's settings** (`echoctl plugin call obsidian set '{"id", "key", "value"}'`): the AI profile that reads it,
-  whether it takes your calls' minutes (`minutes`: auto, ask or off), whether Echo commits what it writes, its folders
-  if Echo found them wrong. `default` names the vault a call's minutes go to when its thread or client has none.
+  whether it takes your calls' minutes (`minutes`: auto, ask or off), how transcripts are stored (`transcript_mode`:
+  `raw_link`, `inline` or `none`), whether matched Twin v2 topic pages auto-compile (`compile_topics`), whether Echo
+  commits what it writes, and its folders if Echo found them wrong. `set_default_vault` (`default`) names the default
+  vault unrouted calls and Teams meetings go to when no thread or client vault is set (and the first vault connected or
+  created in the app becomes the default automatically when none is set); `vaults_summary` lists every vault's schema,
+  health score and meeting settings in one read.
 - **The Knowledge activity** (Knowledge in the activity bar, the folder of notes icon; #17's Knowledge 0.1.1 client):
   a vault's Home (what changed, its health, where to start reading), Pages (read, edit, conflicts, history), Graph,
-  Ingest, Health and Settings — with "What Claude knows" (the description above and whom the vault is for). *Ask the
-  vault* opens Claude Code in Echo's panel, in the vault as its own project: you ask there. A call's page shows where
-  its minutes go (its chip, its ⋯ items, the line while they come). The activity's badge counts the changes waiting
+  Ingest, Health and Settings — with "What Claude knows" (the description above and whom the vault is for) and a unified
+  **Meeting notes & transcripts** card (Default vault for meetings, Automatically / Only when selected / Off, Transcript
+  storage, and Index, Registers & Topics). *Ask the vault* opens Claude Code in Echo's panel, in the vault as its own
+  project: you ask there. A call's page shows where its minutes go both **before** and **after** minutes are written:
+  before minutes exist, the header chip (`Send to Knowledge…` / `Auto → <vault>` / `Will add to <vault> (+ transcript)`)
+  and ⋯ menu open a pre-minutes sheet (`queue_call`) to pick a vault, skip the call, or toggle `raw_inbox/` transcript
+  storage while the `call.minutes` line shows the queued destination. The activity's badge counts the changes waiting
   for your review and the findings only you can decide. Settings → From plugins → Knowledge lists the vaults and opens
   them.
 - **Health** — the code checks' findings (pages the index doesn't list, broken links, pages without properties, tags
@@ -61,12 +69,19 @@ with it and what to leave alone. You correct the description, and from then on C
   run by itself once 5 sources are queued or the first has waited 24 hours (Settings → Ingest), never per call.
 - **Your calls' minutes into your vaults** — each call goes to the vault set on its thread, else its client's, else
   the default vault (a call in two threads with two vaults goes into both); set it on a thread's or client's Profile
-  ("Knowledge vault": inherited, a vault, or none) with that vault's Auto / Ask / Off. Auto saves the note as soon as
-  Echo has written the minutes; Ask and Off only when you say (`save_minutes`). The note is Echo's minutes as they are
-  — its properties (people, client, threads, summary), the vault's notes folder and naming, a row in its index and a
-  line in its `log.md` — never over a note you changed (kept; replaced or a new one beside it only on your word), and
-  never into a vault read by another AI profile than the call's unless you say "anyway". Echo commits its notes once
-  after two quiet minutes, only its own files. `past_minutes` saves the calls since a day in one commit.
+  ("Knowledge vault": inherited, a vault, or none), in `Knowledge → <vault> → Settings` (*Default vault for meetings*),
+  or per call before minutes finish (`queue_call`). Auto saves the note as soon as Echo has written the minutes; Ask
+  (*Only when selected*) and Off only when you queue the call or run `save_minutes` / `save_call_smart`. In Compiled
+  Twin v2 (`twin@2`) vaults (`transcript_mode: raw_link` by default), the verbatim transcript (`.vtt` when available,
+  else speaker-attributed `.md`) is written once to `raw_inbox/<teams|echo>/<YYYY-MM-DD>-<slug>.<vtt|md>` — never
+  overwriting an existing raw file — and linked via `raw: [raw_inbox/…]` in the note's YAML frontmatter instead of
+  pasting `## Transcript` inline; `summary` is clamped cleanly to `<= 220` chars, domain tags are inferred from
+  `TAG_TAXONOMY.md` + `TERMS_TAXONOMY.md`, matching `topics/*.md` pages are linked under `related:`, and `kb_index`
+  deterministically updates `knowledge/INDEX.md`, `notes/INDEX.md`, `LOG.md`, `DECISIONS.md` and `OPEN_QUESTIONS.md` in
+  the same git commit (with optional background `compile_topic` when `compile_topics` is enabled). A note you changed is
+  never written over (kept; replaced or a new one beside it only on your word), and a call on another explicit AI
+  profile is never saved without `"anyway"`. Echo commits rule-saved notes once after two quiet minutes, only its own
+  files. `past_minutes` saves the calls since a day in one commit.
 - **Your people as person pages** — Echo's people (People in a thread) get a page each, `people/<Name>.md` in the
   vault's pages folder (`knowledge/people/` in a twin; a `people` folder it has already), in the vaults their threads'
   calls go to — each page listing only that vault's threads, with their role and stance, and only threads on the

@@ -68,11 +68,13 @@ function knSwitcherEntries(vaults, recallOn, pluginTabs) {
 // end of the kn-switcher block
 
 // ── kn-chip: a call's Knowledge chip (`call.knowledge` from /api/call) ──
-function knChipState(k) {
+function knChipState(k, opts) {
   if (!k) return { state: 'none' }
+  const beforeMinutes = !!(opts && opts.beforeMinutes)
   const rec = k.record || {}
   const saved = rec.saved || []
-  const byId = (id) => (k.vaults || []).find((v) => v.id === id)
+  const vs = k.vaults || []
+  const byId = (id) => vs.find((v) => v.id === id)
   if (k.failure) return { state: 'failed', label: `Couldn't save to ${k.failure.name}`, vault: k.failure.vault, error: k.failure.error }
   const stale = (k.stale || [])[0]
   if (stale && byId(stale)) return { state: 'stale', label: `Update in ${byId(stale).name}`, vault: stale }
@@ -84,9 +86,20 @@ function knChipState(k) {
     if (!v) return { state: 'removed', label: 'Saved to a vault since removed', vault: e.vault }
     return { state: 'saved', label: `In ${v.name}`, vault: e.vault, path: e.path, more: saved.length - 1 }
   }
+  const q = k.queued
+  if (q && (q.mode === 'skip' || (!q.vaultId && (!q.vaultIds || !q.vaultIds.length)))) {
+    return { state: 'off', label: 'Not saved to Knowledge' }
+  }
+  if (q && (q.vaultId || (q.vaultIds && q.vaultIds.length))) {
+    const ids = q.vaultIds && q.vaultIds.length ? q.vaultIds : [q.vaultId]
+    const names = ids.map((id) => (byId(id) || { name: id }).name).join(', ')
+    const withTr = !!(q.transcriptMode && q.transcriptMode !== 'none')
+    return { state: 'queued', label: `Will add to ${names}${withTr ? ' (+ transcript)' : ''}`, names, transcript: withTr, vault: ids[0] }
+  }
   if (rec.choice === 'none') return { state: 'off', label: 'Not saved to Knowledge' }
   const t = k.targets || []
-  if (t.length) return { state: 'will', label: `Minutes → ${t.map((v) => v.name).join(', ')}`, vault: t[0].id }
+  if (t.length) return { state: 'will', label: `${beforeMinutes ? 'Auto' : 'Minutes'} → ${t.map((v) => v.name).join(', ')}`, vault: t[0].id }
+  if (vs.some((v) => v.available !== false)) return { state: 'pick', label: 'Send to Knowledge…' }
   return { state: 'none' }
 }
 // end of the kn-chip block

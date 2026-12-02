@@ -871,6 +871,9 @@ export async function createKnowledge(ctx, hooks = {}) {
       : row(label, `${value ? `<code>${esc(value)}</code>` : '<span class="set-sub">none found</span>'}${sub ? ` — ${sub}` : ''}${(v.overrides || {})[key] ? ' <span class="tag">changed by you</span>' : ''}`, `<button class="btn ghost sm" data-kn="ovr" data-key="${key}" data-value="${esc(value || '')}">Change</button>`)
     const nav = [['vs-about', 'What Claude knows'], ['vs-structure', 'Structure'], ['vs-minutes', 'Meeting minutes'], ['vs-people', 'People'], ['vs-ingest', 'Ingest'], ['vs-ask', 'Ask'], ['vs-schema', 'Schema & vocabulary'], ['vs-skills', 'Skills'], ['vs-git', 'Git & AI']]
     const m = v.minutes || {}
+    const isDef = !!((st().data && st().data.default === v.id) || v.is_default)
+    const trMode = v.transcript_mode || (v.twin_v2 ? 'raw_link' : (m.transcript ? 'inline' : 'none'))
+    const compTopics = v.compile_topics ? 'true' : 'false'
     const sel = (key, opts, val) => `<select class="set-in" data-kn-set="${key}" aria-label="${esc(key)}">${opts.map(([k, l]) => `<option value="${k}"${k === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`
     const past = x.past && x.past.count ? row(`Save past minutes <span class="tag">${x.past.count}</span>`, `Earlier calls that fit this rule and aren't saved here yet${x.past.first && x.past.first.length ? `: ${x.past.first.slice(0, 3).map((f) => esc(f.title)).join(', ')}${x.past.count > 3 ? '…' : ''}` : ''}. One note each${v.commit ? ', one commit' : ''}.`, `<button class="btn sm" data-kn="past"${s.busy.past ? ' disabled' : ''}>${s.busy.past ? 'Saving…' : `Save ${x.past.count}…`}</button>`) : ''
     const skills = (x.skills || []).filter((k) => k.kind !== 'agents')
@@ -910,8 +913,11 @@ export async function createKnowledge(ctx, hooks = {}) {
         ${change('sources', 'Sources', P.sources, `never edited by Echo${(d.ledgers || []).length ? ` · ledgers ${d.ledgers.map((l) => `<code>${esc(l)}</code>`).join(', ')}` : ''}`)}
         ${row('Read again', 'Detect the structure again — your changes above stay.', `<button class="btn sm" data-kn="reread"${s.busy.reread ? ' disabled' : ''}>Read again</button>`)}
       </div></section>
-      <section class="set-sec" id="vs-minutes"><h3>Meeting minutes</h3><div class="set-card">
-        ${row('Save each call\'s minutes here', 'After Echo writes them. Calls recorded with another AI profile are never saved here by themselves.', sel('minutes', [['auto', 'Automatically'], ['ask', 'Only when I ask'], ['off', 'Never']], m.mode))}
+      <section class="set-sec" id="vs-minutes"><h3>Meeting notes &amp; transcripts</h3><div class="set-card">
+        ${row('Default vault for meetings', 'Unrouted calls and Teams meetings land here when no thread or client vault is set.', `<button class="btn ${isDef ? 'sm kn-def-on' : 'ghost sm'}" data-kn="set-default-vault" data-on="${isDef ? '0' : '1'}" aria-pressed="${isDef}"${s.busy.defvault ? ' disabled' : ''}>${isDef ? 'Default for meetings ✓' : 'Make default for meetings'}</button>`)}
+        ${row('Save each call\'s minutes here', 'After Echo writes them. Calls recorded with another AI profile are never saved here by themselves.', sel('minutes', [['auto', 'Automatically'], ['ask', 'Only when selected'], ['off', 'Off']], m.mode))}
+        ${row('Transcript storage', 'Verbatim transcripts in <code>raw_inbox/</code> stay write-once and link via YAML <code>raw:</code> without bloating the note body.', sel('transcript_mode', [['raw_link', 'Verbatim in raw_inbox/ + raw: link'], ['inline', 'Inline in note'], ['none', 'Notes only']], trMode))}
+        ${row('Index, Registers &amp; Topics', 'Deterministic 0-token sync updates <code>INDEX.md</code>, <code>notes/INDEX.md</code>, <code>LOG.md</code> and registers; auto-compile runs Claude in the background when topics match.', sel('compile_topics', [['false', 'Update INDEX.md & Registers + flag behind topics'], ['true', 'Also auto-compile behind topic pages']], compTopics))}
         ${row('As', `<code>${esc(P.notes || 'notes')}/${esc(P.naming || '{date}-{slug}.md')}</code> · a row in <code>${esc((P.index || 'the index').split('/').pop())}</code> · client and thread in the properties · tag`, `<input class="set-in sm" data-kn-set="tag" value="${esc(x.meeting_tag)}" aria-label="The tag meeting notes get">`)}
         ${row('Also include', 'The transcript and the meeting chat stay in Echo unless you add them.', `<label class="kn-check"><input type="checkbox" data-kn-set="transcript"${m.transcript ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-set="chat"${m.chat ? ' checked' : ''}> Chat</label>`)}
         ${row('Preview', 'How a call lands here: the newest call\'s note and its index row. Nothing is written.', '<button class="btn ghost sm" data-kn="sample">Preview…</button>')}
@@ -2083,15 +2089,55 @@ export async function createKnowledge(ctx, hooks = {}) {
       <pre class="kn-rowpre kn-twin-text" tabindex="0" aria-label="The note">${esc(p.note || '')}</pre>`
     return sheet('How a call lands here', body, '<span class="grow"></span><button class="btn primary" data-kn="sheet-close">Close</button>', IC.gem)
   }
+  function queueSheet() {
+    const s = st(), x = s.sheet
+    const k = (S.call && S.call.knowledge) || {}
+    const vs = (k.vaults || []).filter((v) => v.available !== false)
+    const sv = vs.find((v) => v.id === x.vault) || null
+    const trOpts = [
+      ['raw_link', 'Verbatim in raw_inbox/ + raw: link'],
+      ['inline', 'Inline in note'],
+      ['none', 'Notes only (no transcript)'],
+    ]
+    const vRadios = vs.map((v) => {
+      const on = x.vault === v.id
+      const badges = [
+        v.schema === 'twin@2' ? '<span class="tag acc">Twin v2</span>' : '',
+        v.isDefault ? '<span class="tag">default</span>' : '',
+        typeof v.healthScore === 'number' ? healthScorePill(v.healthScore) : '',
+      ].filter(Boolean).join(' ')
+      const sub = v.mode === 'auto' ? 'Saves automatically when routed here' : v.mode === 'ask' ? 'Saves only when selected' : 'Off unless selected for a call'
+      return `<label class="kn-radio kn-qradio${on ? ' on' : ''}"><input type="radio" name="kn-qvault" value="${esc(v.id)}" data-kn-form="qvault"${on ? ' checked' : ''}><span><b>${esc(v.name)}${badges ? ` ${badges}` : ''}</b><span class="set-sub">${esc(sub)}</span></span></label>`
+    }).join('')
+    const skipRadio = `<label class="kn-radio kn-qradio${x.vault === 'none' ? ' on' : ''}"><input type="radio" name="kn-qvault" value="none" data-kn-form="qvault"${x.vault === 'none' ? ' checked' : ''}><span><b>Don't add for this call</b><span class="set-sub">Skip Knowledge even if a default vault saves automatically.</span></span></label>`
+    const optsHtml = x.vault === 'none' ? '' : `<div class="kn-field"><span>Transcript</span><select class="set-in" data-kn-form="qtranscript" aria-label="Transcript storage">${trOpts.map(([val, lbl]) => `<option value="${val}"${x.transcriptMode === val ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select></div>
+      ${sv && sv.schema === 'twin@2' ? `<label class="kn-check"><input type="checkbox" data-kn-form="qcompile"${x.compileTopics ? ' checked' : ''}><span><b>Also auto-compile matched topic pages</b> <span class="set-sub">— runs Claude in the background; off updates <code>INDEX.md</code> &amp; registers with 0 tokens and flags behind topics in Health.</span></span></label>` : ''}`
+    const body = `<p class="set-sub">Pick where <b>${esc((x.callObj && x.callObj.title) || (S.call && S.call.title) || 'this call')}</b> goes as soon as Echo finishes writing its minutes.</p>
+      <div class="kn-qvaults" role="radiogroup" aria-label="Destination vault">${vRadios}${skipRadio}</div>
+      ${optsHtml}
+      ${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
+    const settingsId = x.vault && x.vault !== 'none' ? x.vault : (vs[0] && vs[0].id) || ''
+    const foot = `${settingsId ? `<button class="kn-lnk" data-kn="queue-settings" data-id="${esc(settingsId)}">Default settings…</button>` : ''}<span class="grow"></span>${k.queued ? '<button class="btn ghost" data-kn="queue-reset">Use vault defaults</button>' : ''}<button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="queue-go"${s.busy.queueCall ? ' disabled' : ''}>${s.busy.queueCall ? 'Saving…' : x.vault === 'none' ? 'Skip this call' : 'Queue for Knowledge'}</button>`
+    return sheet('Send to Knowledge when minutes are ready', body, foot, IC.gem)
+  }
   function saveSheet() {
     const s = st(), x = s.sheet, pv = x.preview
     const vs = ((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).filter((v) => v.available)
+    const trMode = x.transcriptMode || (pv && pv.transcript_mode) || (x.transcript ? 'inline' : 'none')
+    const trOpts = [
+      ['raw_link', 'Verbatim in raw_inbox/ + raw: link'],
+      ['inline', 'Inline in note'],
+      ['none', 'Notes only'],
+    ]
     const body = `<div class="kn-field"><span>Vault</span><select class="set-in" data-kn-form="svault" aria-label="Vault">${vs.map((v) => `<option value="${esc(v.id)}"${v.id === x.vault ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
       ${!pv ? '<div class="skeleton"><i></i><i></i></div>' : `<div class="kn-field"><span>As</span><span class="kn-inline"><code class="kn-dim">${esc(pv.path.split('/').slice(0, -1).join('/'))}/</code><input class="search kn-in sm kn-stem" id="kn-stem" value="${esc(x.stem != null ? x.stem : pv.stem)}" aria-label="File name">.md</span></div>
       ${pv.exists && !x.stemEdited ? '<p class="set-sub kn-indent warn">A note with this name is there — it gets -2.</p>' : ''}
       <div class="kn-field"><span>Index row</span>${pv.row ? `<pre class="kn-rowpre">${esc(pv.row)}</pre>` : '<span class="set-sub">This vault has no index.</span>'}</div>
       ${pv.index ? `<div class="kn-field"><span></span><span class="set-sub">→ <code>${esc(pv.index)}</code></span></div>` : ''}
-      <div class="kn-field"><span>Include</span><div class="kn-inline"><label class="kn-check"><input type="checkbox" checked disabled> Minutes</label><label class="kn-check"><input type="checkbox" data-kn-form="transcript"${x.transcript ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-form="chat"${x.chat ? ' checked' : ''}> Chat</label></div></div>
+      <div class="kn-field"><span>Include</span><div class="kn-inline"><label class="kn-check"><input type="checkbox" checked disabled> Minutes</label><label class="kn-check"><input type="checkbox" data-kn-form="transcript"${trMode !== 'none' ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-form="chat"${x.chat ? ' checked' : ''}> Chat</label></div></div>
+      <div class="kn-field"><span>Transcript storage</span><select class="set-in" data-kn-form="transcriptMode" aria-label="Transcript storage">${trOpts.map(([val, lbl]) => `<option value="${val}"${trMode === val ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select></div>
+      ${trMode === 'raw_link' && pv.raw_path ? `<div class="kn-field"><span>Raw file</span><span class="set-sub"><code>${esc(pv.raw_path)}</code> · write-once</span></div>` : ''}
+      ${pv.twin_v2 ? `<label class="kn-check"><input type="checkbox" data-kn-form="compileTopics"${x.compileTopics ? ' checked' : ''}><span>Also auto-compile matched topic pages${(pv.matched_topics || []).length ? ` (${pv.matched_topics.map((tp) => `<code>${esc(tp)}</code>`).join(', ')})` : ''}</span></label>` : ''}
       ${pv.profile_ok ? '' : `<div class="kn-warn">${IC.warn}<span><b>This call's text goes only to ${esc(profName(pv.call_profile))}.</b> ${esc(vs.find((v) => v.id === x.vault) ? vs.find((v) => v.id === x.vault).name : 'This vault')} is read by <b>${esc(profName(pv.vault_profile))}</b> — saving it there lets that profile's sessions read these minutes.</span></div>`}
       <p class="set-sub">${pv.commit ? `Commits only this note${pv.people ? ', the index row and its people\'s pages' : ' and the index row'}${pv.branch ? ` on <code>${esc(pv.branch)}</code>` : ''}.` : 'Commits are off for this vault — you commit.'}</p>`}
       ${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
@@ -2116,6 +2162,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'rows': return rowsSheet()
       case 'remove': return removeSheet()
       case 'twin': return twinSheet()
+      case 'queue': return queueSheet()
       case 'save': return saveSheet()
       case 'sample': return sampleSheet()
       case 'fixall': return fixAllSheet()
@@ -2495,17 +2542,18 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
 
   // ── the call page (Echo's `call.header`, `call.menu` and `call.minutes` slots, wired in client.js): the chip, the ⋯
-  // menu's items, the minutes' line, the save sheet ──
+  // menu's items, the minutes' line, the pre-minutes queue sheet and the save sheet ──
   function callChip(c) {
     const k = c && c.knowledge
     // Until minutes are saved into vaults (a later version), the chip says so and promises nothing.
     if (k && k.later) return (k.vaults || []).length ? `<span class="kn-chip off kn-chip-later" title="${esc(k.later)}">${IC.gem} Knowledge: saving minutes comes in a later version</span>` : ''
-    const x = knChipState(k)
+    const beforeMinutes = !(c && c.notes)
+    const x = knChipState(k, { beforeMinutes })
     if (x.state === 'none' && !(k && k.vaults && k.vaults.length && st().chip === c.name)) return ''
     const s = st()
     const open = s.chip === c.name
-    const cls = { will: 'will', saved: 'done', kept: 'kept', failed: 'kept', stale: 'will', off: 'off', removed: 'off' }[x.state] || 'will'
-    const arrow = x.state === 'saved' ? ' ↗' : x.state === 'will' || x.state === 'off' ? ' ▾' : ''
+    const cls = { queued: 'queued', will: 'will', pick: 'pick', saved: 'done', kept: 'kept', failed: 'kept', stale: 'will', off: 'off', removed: 'off' }[x.state] || 'will'
+    const arrow = x.state === 'saved' ? ' ↗' : (x.state === 'queued' || x.state === 'will' || x.state === 'pick' || x.state === 'off') ? ' ▾' : ''
     const menu = open ? chipMenu(c, x) : ''
     return `<span class="kn-rel kn-end"><button class="kn-chip ${cls}" data-kn="chip" data-kn-call="${esc(c.name)}" aria-haspopup="menu" aria-expanded="${open}" title="${esc(x.error || x.label || '')}">${x.state === 'kept' || x.state === 'failed' ? IC.warn : IC.gem} ${esc(x.label)}${arrow}</button>${menu}</span>`
   }
@@ -2527,13 +2575,18 @@ export async function createKnowledge(ctx, hooks = {}) {
     // call's ⋯ → Save to Knowledge… can, after a warning.
     const items = vs.map((v) => k.profile && v.profile !== k.profile
       ? `<button class="menu-item kn-mi" role="menuitemradio" aria-checked="false" disabled title="This call's text stays on its own AI profile; ⋯ → Save to Knowledge… can save it there after a warning."><span class="kn-sp"></span><span class="grow">${esc(v.name)}</span><span class="kn-mi-r">another AI profile</span></button>`
-      : `<button class="menu-item kn-mi${(choice ? choice === v.id : targets.has(v.id)) ? ' on' : ''}" role="menuitemradio" aria-checked="${choice ? choice === v.id : targets.has(v.id)}" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="${esc(v.id)}">${(choice ? choice === v.id : targets.has(v.id)) ? IC.check : '<span class="kn-sp"></span>'}<span class="grow">${esc(v.name)}</span><span class="kn-mi-r">${v.mode === 'auto' ? 'automatically' : v.mode === 'ask' ? 'when I ask' : 'never'}</span></button>`).join('')
+      : `<button class="menu-item kn-mi${(choice ? choice === v.id : targets.has(v.id)) ? ' on' : ''}" role="menuitemradio" aria-checked="${choice ? choice === v.id : targets.has(v.id)}" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="${esc(v.id)}">${(choice ? choice === v.id : targets.has(v.id)) ? IC.check : '<span class="kn-sp"></span>'}<span class="grow">${esc(v.name)}</span><span class="kn-mi-r">${v.mode === 'auto' ? 'automatically' : v.mode === 'ask' ? 'when selected' : 'off'}</span></button>`).join('')
     return `<div class="menu kn-chip-menu" role="menu"><div class="kn-menu-h">Save this call's minutes to</div>${items}<div class="menu-sep"></div><button class="menu-item kn-mi${choice === 'none' ? ' on' : ''}" role="menuitem" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="none">${choice === 'none' ? IC.check : '<span class="kn-sp"></span>'}Don't save this call</button>${choice ? `<button class="menu-item kn-mi" role="menuitem" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="">Back to the vaults' rules</button>` : ''}<div class="kn-menu-foot">Saved after the minutes are written — never the audio, the transcript or the chat unless the vault asks for them.</div></div>`
   }
-  /** The call's ⋯ items (`call.menu`): *Open in <vault>* once saved, *Save to Knowledge…* — each `{id, label, run}`. */
+  /** The call's ⋯ items (`call.menu`): before minutes exist, *Send to Knowledge…* queues the destination; once saved or
+   *  written, *Open in <vault>* and *Save to Knowledge…* — each `{id, label, run}`. */
   function callMenu(c) {
     const k = c && c.knowledge
-    if (!k || !(k.vaults || []).length || !c.notes) return []
+    if (!k || !(k.vaults || []).length) return []
+    if (!c.notes) {
+      const q = k.queued
+      return [{ id: 'save', label: q && q.vaultId ? 'Change Knowledge vault…' : 'Send to Knowledge…', run: () => openQueue(c) }]
+    }
     const x = knChipState(k)
     const saved = (k.record && k.record.saved) || []
     const out = []
@@ -2545,16 +2598,51 @@ export async function createKnowledge(ctx, hooks = {}) {
   function countdownLine(c) {
     if (c && c.knowledge && c.knowledge.later) return ''
     const x = knChipState(c && c.knowledge)
+    if (x.state === 'queued') {
+      return `<p class="kn-then">${IC.gem}<span>Queued for <b>${esc(x.names)}</b>${x.transcript ? ' (+ transcript in <code>raw_inbox/</code>)' : ''}, when the minutes are ready.</span></p>`
+    }
     if (x.state !== 'will') return ''
     const names = x.label.replace('Minutes → ', '')
     return `<p class="kn-then">${IC.gem}<span>Then saved to <b>${esc(names)}</b>, with a row in the index.</span></p>`
+  }
+  function openQueue(c0) {
+    const s = st(), c = c0 || S.call || {}
+    const k = c.knowledge || (S.call && S.call.knowledge) || {}
+    const vs = (k.vaults || []).filter((v) => v.available !== false)
+    if (!vs.length) return say('No vault to save into — connect one in Knowledge first.')
+    let picked = vs[0].id
+    if (k.queued) {
+      picked = k.queued.mode === 'skip' || !k.queued.vaultId ? 'none' : k.queued.vaultId
+    } else if ((k.targets || []).length && vs.some((v) => v.id === k.targets[0].id)) {
+      picked = k.targets[0].id
+    } else if ((k.routed || []).length && vs.some((v) => v.id === k.routed[0])) {
+      picked = k.routed[0]
+    } else if (k.defaultVaultId && vs.some((v) => v.id === k.defaultVaultId)) {
+      picked = k.defaultVaultId
+    }
+    const sv = vs.find((v) => v.id === picked) || vs[0]
+    const trMode = (k.queued && k.queued.transcriptMode) || (sv && sv.transcriptMode) || (sv && sv.schema === 'twin@2' ? 'raw_link' : 'none')
+    const comp = k.queued && k.queued.compileTopics != null ? !!k.queued.compileTopics : !!(sv && sv.compileTopics)
+    s.chip = null
+    s.sheet = {
+      kind: 'queue',
+      call: c.name || '',
+      callObj: { name: c.name || '', id: c.id || c.name || '', folder: c.folder || c.name || '', title: c.title || '' },
+      vault: picked,
+      transcriptMode: trMode,
+      compileTopics: comp,
+      error: null,
+    }
+    render()
   }
   async function openSave(callName, vaultId) {
     const s = st(), k = (S.call && S.call.knowledge) || {}
     const first = knSaveVault(k, vaultId)
     if (!first) return say('No vault to save into — connect one in Knowledge first.')
+    const sv = (k.vaults || []).find((v) => v.id === first) || null
+    const initTr = (sv && sv.transcriptMode) || (sv && sv.schema === 'twin@2' ? 'raw_link' : 'none')
     s.chip = null
-    s.sheet = { kind: 'save', call: callName, vault: first, preview: null, transcript: false, chat: false }
+    s.sheet = { kind: 'save', call: callName, vault: first, preview: null, transcript: initTr !== 'none', transcriptMode: initTr, compileTopics: !!(sv && sv.compileTopics), chat: false }
     render()
     await loadPreview()
   }
@@ -2564,7 +2652,11 @@ export async function createKnowledge(ctx, hooks = {}) {
     try {
       const pv = await get(`api/kn/${enc(x.vault)}/preview?call=${enc(x.call)}&stem=${enc(x.stem || '')}`)
       if (pv.error) throw new Error(pv.error)
-      x.preview = pv; x.transcript = pv.transcript; x.chat = pv.chat
+      x.preview = pv
+      x.transcriptMode = pv.transcript_mode || (pv.transcript ? 'inline' : 'none')
+      x.transcript = x.transcriptMode !== 'none'
+      x.compileTopics = !!pv.compile_topics
+      x.chat = pv.chat
     } catch (e) { x.error = String(e.message || e) }
     render()
   }
@@ -2818,6 +2910,21 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'hl-lint-stop': return stopLint()
       case 'hl-lint-ok': { const ai = (hl().data || {}).ai; if (ai) { s.lintSeen = { ...(s.lintSeen || {}), [s.vault]: ai.run }; render() } return focusOn('#kn-hl-lint', '.kn-fi.on') }
       case 'set-bool': return setVault(d.key, d.val)
+      case 'set-default-vault': {
+        if (!v) return
+        const wantId = d.on === '1' ? v.id : ''
+        try {
+          const r = await run('kn_set_default_vault', { id: wantId }, 'defvault')
+          if (s.data) {
+            s.data.default = r.default || null
+            for (const vx of s.data.vaults || []) vx.is_default = vx.id === s.data.default
+          }
+          await loadCall()
+          render()
+          done(r.default ? `${v.name} is the default vault for meetings.` : `${v.name} is no longer the default vault.`)
+        } catch (err) { say(String(err.message || err)) }
+        return
+      }
       case 'scope-clear': await setVault('clients', ''); return setVault('threads', '')
       case 'rows': return openRows([d.path])
       case 'rows-go': return rowsGo()
@@ -2867,18 +2974,63 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'new-go': return newGo()
       case 'newpage-go': return newPageGo()
       // the call page
-      case 'chip': s.chip = s.chip === d.knCall ? null : d.knCall; {
-        const x = knChipState(S.call && S.call.knowledge)
-        if (x.state === 'saved' && s.chip) { s.chip = null; return openSavedNote(x.vault, x.path) }
-      } return render()
+      case 'chip': {
+        const curCall = S.call
+        const beforeMinutes = !(curCall && curCall.notes)
+        const x = knChipState(curCall && curCall.knowledge, { beforeMinutes })
+        if (x.state === 'saved') { s.chip = null; return openSavedNote(x.vault, x.path) }
+        if (beforeMinutes) { s.chip = null; return openQueue(curCall || { name: d.knCall }) }
+        if (x.state === 'pick') { s.chip = null; return openSave(d.knCall) }
+        s.chip = s.chip === d.knCall ? null : d.knCall
+        return render()
+      }
       case 'chip-open': s.chip = null; return openSavedNote(d.vault, d.path)
       case 'choose': try { await run('kn_call_choice', { call: d.knCall, vault: d.vault || null }); s.chip = null; if (typeof loadCall === 'function') await loadCall(S.selected); render() } catch (err) { say(String(err.message || err)) } return
+      case 'queue-settings': {
+        const targetVault = d.id || s.vault
+        dropSheet()
+        s.scrollTo = 'vs-minutes'
+        render()
+        if (targetVault) return goVault(targetVault, 'settings')
+        return
+      }
+      case 'queue-reset': {
+        const x = s.sheet
+        if (!x || x.kind !== 'queue') return
+        try {
+          await run('kn_queue_call', { call: x.callObj || x.call, reset: true }, 'queueCall')
+          s.sheet = null
+          await loadCall()
+          render()
+        } catch (err) { x.error = String(err.message || err); render() }
+        return
+      }
+      case 'queue-go': {
+        const x = s.sheet
+        if (!x || x.kind !== 'queue') return
+        try {
+          const skip = x.vault === 'none'
+          const r = await run('kn_queue_call', {
+            call: x.callObj || x.call,
+            vaultId: skip ? null : x.vault,
+            transcriptMode: skip ? null : x.transcriptMode,
+            compileTopics: skip ? false : !!x.compileTopics,
+          }, 'queueCall')
+          s.sheet = null
+          await loadCall()
+          render()
+          const vName = !skip && (((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).find((vx) => vx.id === x.vault) || {}).name
+          done(skip ? 'This call will not be saved to Knowledge.' : `Queued for ${vName || (r && r.queued && r.queued.vaultId) || 'Knowledge'} when minutes finish.`)
+        } catch (err) { x.error = String(err.message || err); render() }
+        return
+      }
       case 'save-as-new': return saveMinutes({ call: d.knCall, vault: d.vault, new: true })
       case 'save-replace': return askFirst('Write the new minutes over your version?', 'Your changes to the note are replaced by the new minutes.', 'Replace', () => saveMinutes({ call: d.knCall, vault: d.vault, replace: true }), true)
       case 'save-again': return saveMinutes({ call: d.knCall, vault: d.vault })
       case 'save-minutes-go': {
         const x = s.sheet, stem = (document.getElementById('kn-stem') || {}).value
-        const r = await saveMinutes({ call: x.call, vault: x.vault, stem: stem && stem !== (x.preview || {}).stem ? stem : '', transcript: !!x.transcript, chat: !!x.chat, anyway: !(x.preview || {}).profile_ok })
+        const trMode = x.transcriptMode || (x.transcript ? 'inline' : 'none')
+        const r = await saveMinutes({ call: x.call, vault: x.vault, stem: stem && stem !== (x.preview || {}).stem ? stem : '', transcript: trMode !== 'none', transcriptMode: trMode, compileTopics: !!x.compileTopics, chat: !!x.chat, anyway: !(x.preview || {}).profile_ok })
         if (r && r.mismatch) { x.error = 'Not saved: the profiles differ.'; render() }
         return
       }
@@ -2952,7 +3104,30 @@ export async function createKnowledge(ctx, hooks = {}) {
       else if (k === 'folder') s.sheet.folder = t.value
       else if (k === 'template') s.sheet.template = t.value
       else if (k === 'row') s.sheet.row = t.checked
-      else if (k === 'transcript') s.sheet.transcript = t.checked
+      else if (k === 'transcript') {
+        s.sheet.transcript = t.checked
+        s.sheet.transcriptMode = t.checked ? ((s.sheet.preview && s.sheet.preview.twin_v2) ? 'raw_link' : 'inline') : 'none'
+        return render()
+      }
+      else if (k === 'transcriptMode') {
+        s.sheet.transcriptMode = t.value
+        s.sheet.transcript = t.value !== 'none'
+        return render()
+      }
+      else if (k === 'compileTopics') s.sheet.compileTopics = t.checked
+      else if (k === 'qvault') {
+        s.sheet.vault = t.value
+        if (t.value !== 'none') {
+          const sv = (((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).find((vx) => vx.id === t.value)) || null
+          if (sv) {
+            s.sheet.transcriptMode = sv.transcriptMode || (sv.schema === 'twin@2' ? 'raw_link' : 'none')
+            s.sheet.compileTopics = !!sv.compileTopics
+          }
+        }
+        return render()
+      }
+      else if (k === 'qtranscript') { s.sheet.transcriptMode = t.value; return render() }
+      else if (k === 'qcompile') s.sheet.compileTopics = t.checked
       else if (k === 'chat') s.sheet.chat = t.checked
       else if (k === 'svault') { s.sheet.vault = t.value; s.sheet.preview = null; s.sheet.stem = null; s.sheet.stemEdited = false; render(); return loadPreview() }
       if (k === 'name') return

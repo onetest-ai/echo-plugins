@@ -196,7 +196,7 @@
   },
   {
    "id": "F-OB-39",
-   "title": "A call's page shows Knowledge in Echo's generic slots and promises nothing this version doesn't do: the chip (call.header) says saving minutes comes in a later version; the ⋯ menu's Save to Knowledge… opens the save sheet over the call saying so (call.menu, ctx.ui.sheet); no line while the minutes come (call.minutes); the host keeps where they would go (thread's vault, else client's, else the default; automatic; the call's profile) and the user's choice per call by its stamp",
+   "title": "A call's page shows Knowledge in Echo's generic slots before and after minutes exist: before minutes exist, the chip (call.header) and ⋯ menu open the pre-minutes Queue to Knowledge sheet (queue_call) and call.minutes shows the queued or auto destination; once minutes exist, the chip chooses or opens the saved note and ⋯ → Save to Knowledge… opens the save sheet over the call (ctx.ui.sheet); the host keeps where they go and the user's choice per call by its stamp",
    "priority": "high",
    "check": "agent"
   },
@@ -414,6 +414,12 @@
    "id": "F-OB-75",
    "title": "In a Compiled Twin v2 vault (twin@2, or a vault with generated INDEX.md / GUIDE.md + registers/), detectVault and runtime index healing prefer INDEX.md over a legacy stub CATALOG.md; Health checks in-scope pages against root INDEX.md and <folder>/INDEX.md links, skips structural files (INDEX.md, */INDEX.md, GUIDE.md, LOG.md, stub CATALOG.md, TAG_TAXONOMY.md, TERMS_TAXONOMY.md, registers/*.md, templates/*.md, README.md), checks required GUIDE.md properties (title, date, summary, tags), surfaces advisory topic_behind, topic_candidate, summary_too_long and missing_raw findings without collapsing the structural score, rebuilds INDEX.md, <folder>/INDEX.md, LOG.md and registers/{DECISIONS,OPEN_QUESTIONS}.md deterministically via kb_index, compiles behind topic pages via compile_topic into Ingest review, and shows cached Health score pills in the switcher and Settings",
    "priority": "high",
+   "check": "agent"
+  },
+  {
+   "id": "F-OB-76",
+   "title": "Smart Twin v2 call automation and cross-app host commands: vaults_summary, set_default_vault (with first-vault auto-default in app mode and default-profile matching), queue_call (pre-minutes arming/disarming in queued-calls.json surfaced via call_knowledge and honoured on minutes_written), unified Meeting notes & transcripts settings card, and save_call_smart / upgraded save_minutes writing write-once verbatim transcripts to raw_inbox/<teams|echo>/<YYYY-MM-DD>-<slug>.<vtt|md> with YAML raw: links and zero inline transcript bloat, clamping summary <= 220 chars, inferring TAG_TAXONOMY + TERMS_TAXONOMY domain tags and related: topic links, deterministically updating INDEX.md, notes/INDEX.md, LOG.md, DECISIONS.md and OPEN_QUESTIONS.md in the same git commit, and optionally triggering non-blocking compile_topic runs",
+   "priority": "critical",
    "check": "agent"
   }
  ]

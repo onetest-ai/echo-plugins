@@ -905,8 +905,8 @@ export async function createKnowledge(ctx, hooks = {}) {
     // Your twin: a setting of the vault (one vault at most), never guessed from its shape — offered when it looks like one.
     const was = x.twin_now
     const twinRow = x.twin
-      ? row('Your twin', 'Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here, and keeps transcripts in <code>raw_inbox/</code>.', `<button class="sw on" role="switch" aria-checked="true" data-kn="twin-set" data-on="0" aria-label="Your twin"${s.busy.twinset ? ' disabled' : ''}></button>`, 'kn-set-twin')
-      : row('Your twin', `${x.looks_twin ? '<b>This vault is laid out as a twin.</b> ' : ''}Set it as your twin and Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here, and keeps transcripts in <code>raw_inbox/</code>; until then it is a vault like any other.${was ? ` <span class="warn">${esc(was.name)} is your twin now — it stops being one.</span>` : ''}`, `<button class="btn ${x.looks_twin ? 'primary' : 'ghost'} sm" data-kn="twin-set" data-on="1"${s.busy.twinset ? ' disabled' : ''}>Set as your twin</button>`, 'kn-set-twin')
+      ? row('Your twin', 'Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here.', `<button class="sw on" role="switch" aria-checked="true" data-kn="twin-set" data-on="0" aria-label="Your twin"${s.busy.twinset ? ' disabled' : ''}></button>`, 'kn-set-twin')
+      : row('Your twin', `${x.looks_twin ? '<b>This vault is laid out as a twin.</b> Set it as your twin and Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here.' : `Set it as your twin and Echo makes an <code>INDEX.md</code> in each folder, <code>registers/</code> and <code>LOG.md</code> here and keeps them up to date as it writes${v.commit ? ', committed with what it writes' : ''}.`}${was ? ` <span class="warn">${esc(was.name)} is your twin now — it stops being one.</span>` : ''}`, `<button class="btn ${x.looks_twin ? 'primary' : 'ghost'} sm" data-kn="twin-set" data-on="1"${s.busy.twinset ? ' disabled' : ''}>Set as your twin</button>`, 'kn-set-twin')
     const g = v.git
     const profiles = (typeof ai === 'function' ? ai().profiles : []) || []
     // Settings → Ingest (K15-03): the vault's skill, or the one Echo finds; Ask's Research (D39).
@@ -2939,8 +2939,11 @@ export async function createKnowledge(ctx, hooks = {}) {
             done(on ? `${v.name} is your twin${gone.length ? `; ${gone.join(', ')} no longer is` : ''}.` : `${v.name} is no longer your twin.`)
           } catch (err) { say(String(err.message || err)) }
         }
-        const was = (s.settings || {}).twin_now
-        if (on && was) return askFirst(`Set ${v.name} as your twin?`, `${was.name} stops being your twin: Echo no longer updates its index, registers and log by itself.`, 'Set as your twin', go)
+        const x = s.settings || {}, was = x.twin_now
+        // Asked first when it moves the twin, or when Echo will make files this vault doesn't have the shape for.
+        const makes = on && !x.looks_twin ? `Echo will make an INDEX.md in each folder, registers/ and LOG.md in ${v.name} and keep them up to date as it writes${v.commit ? ', committed with what it writes' : ''}.` : ''
+        const moves = on && was ? `${was.name} stops being your twin: Echo no longer updates its index, registers and log by itself.` : ''
+        if (makes || moves) return askFirst(`Set ${v.name} as your twin?`, [makes, moves].filter(Boolean).join(' '), 'Set as your twin', go)
         return go()
       }
       case 'set-default-vault': {

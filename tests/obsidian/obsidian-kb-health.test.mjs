@@ -245,10 +245,11 @@ test('an already-connected vault laid out as a twin (stub CATALOG.md) is only of
   // Connect the folder via `add`
   const added = await w.ctx.run('add', { root, name: 'Existing Twin', anyway: true })
 
-  // detectVault itself must prefer knowledge/INDEX.md over the 5-line stub knowledge/CATALOG.md
+  // detectVault finds the index as it always did (CATALOG.md first): only the twin takes its INDEX.md, at runtime
   let vaults = JSON.parse(w.ctx.files['vaults.json'])
   let rec = vaults.find((x) => x.id === added.id)
-  assert.equal(rec.detected.index, 'knowledge/INDEX.md')
+  assert.equal(rec.detected.index, 'knowledge/CATALOG.md')
+  assert.equal((await w.ctx.run('kn', { id: added.id })).vaults.find((x) => x.id === added.id).paths.index, 'knowledge/CATALOG.md', 'not the twin: the index as found')
 
   // Simulate an ALREADY-connected vault from an earlier version where vaults.json had saved
   // detected.index = 'knowledge/CATALOG.md', template = null, AND structure = null (unconfirmed!)

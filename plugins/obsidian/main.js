@@ -4644,6 +4644,8 @@ export function compileTopicPrompt(topicVaultRel, behindVaultRels, compilerDoc) 
 }
 
 export function apply(ctx) {
+  const isConnectHost = /connect/i.test(String((ctx.host && ctx.host.name) || ''))
+  const HOST_APP = isConnectHost ? 'Connect' : 'Echo'
   // What it offers other plugins and Claude in Echo (`ctx.expose`, an Echo that has it): the index's reading commands,
   // each defined further down where it always was (`offer`); on an older Echo they are its own commands, as before.
   const offered = {}
@@ -6762,7 +6764,7 @@ export function apply(ctx) {
       if (lst && lst.kind === 'file' && lst.real != null) {
         const old = readSafe(v, log, 4 << 20) || ''
         try {
-          ctx.fs.append(v.root, log, `${old !== '' && !old.endsWith('\n') ? '\n' : ''}- ${today} · changed · ${index} · ${rows} page${rows === 1 ? '' : 's'} added to the index by Echo`)
+          ctx.fs.append(v.root, log, `${old !== '' && !old.endsWith('\n') ? '\n' : ''}- ${today} · changed · ${index} · ${rows} page${rows === 1 ? '' : 's'} added to the index by ${HOST_APP}`)
           out.written.push(log)
           logged = true
         } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
@@ -6773,7 +6775,7 @@ export function apply(ctx) {
       try { ctx.store.remove(ixPath(v.id)) } catch { /* none */ }
       healthHeld.delete(v.id)
     }
-    if (out.written.length) out.commit = await commitOne(v, out.written, dirty, out.written.length === 1 ? `Echo: Health fix in ${out.written[0]}` : `Echo: Health fixes in ${out.written.length} files`)
+    if (out.written.length) out.commit = await commitOne(v, out.written, dirty, out.written.length === 1 ? `${HOST_APP}: Health fix in ${out.written[0]}` : `${HOST_APP}: Health fixes in ${out.written.length} files`)
     const cid = commitId(out.commit)
     if (cid) out.committed = out.written.filter((p) => !dirty.paths.has(p))
     // A file the user had changed isn't in the commit, so its line names none; the log's line is the first's.
@@ -6861,8 +6863,8 @@ export function apply(ctx) {
     const pagePath = (rel) => toPageRel(v, rel) ?? rel
     for (const e of activityRecent(ctx.store.read(actPath(v.id)), since)) {
       // A batch of person pages: one row, how many and the first names.
-      if (e.by === 'people') { const n = e.count || 0; rows.push({ path: '', title: `${n} person page${n === 1 ? '' : 's'} from Echo's people`, kind: e.kind === 'new' ? 'new' : 'edit', at: e.at, by: 'people', who: 'From Echo', detail: `${(e.names || []).join(', ')}${n > (e.names || []).length ? '…' : ''}` }); continue }
-      rows.push({ path: pagePath(e.path), title: title(e.path), kind: e.kind === 'new' ? 'new' : 'edit', plus: e.plus, minus: e.minus, at: e.at, by: e.by, who: e.by === 'new-page' ? 'New in Echo' : 'Edited in Echo', detail: e.commit ? `commit ${String(e.commit).slice(0, 7)}` : '' })
+      if (e.by === 'people') { const n = e.count || 0; rows.push({ path: '', title: isConnectHost ? `${n} person page${n === 1 ? '' : 's'} from Connect's people` : `${n} person page${n === 1 ? '' : 's'} from Echo's people`, kind: e.kind === 'new' ? 'new' : 'edit', at: e.at, by: 'people', who: isConnectHost ? 'From Connect' : 'From Echo', detail: `${(e.names || []).join(', ')}${n > (e.names || []).length ? '…' : ''}` }); continue }
+      rows.push({ path: pagePath(e.path), title: title(e.path), kind: e.kind === 'new' ? 'new' : 'edit', plus: e.plus, minus: e.minus, at: e.at, by: e.by, who: (e.kind === 'new' || e.by === 'new-page') ? (isConnectHost ? 'New in Connect' : 'New in Echo') : (isConnectHost ? 'Edited in Connect' : 'Edited in Echo'), detail: e.commit ? `commit ${String(e.commit).slice(0, 7)}` : '' })
     }
     const g = await gitNow(v)
     let gitWord = g.installed ? (g.git ? 'ready' : 'none') : 'no-git'
@@ -7747,7 +7749,7 @@ export function apply(ctx) {
         } else if (!cleanWritten.length) {
           commit = `skipped: ${dirty.why || 'the files had changes of yours that weren\'t committed'}`
         } else {
-          const r = await commitPaths(v, shaItems(v, cleanWritten), `Echo: rebuild kb index (${cleanWritten.length} ${cleanWritten.length === 1 ? 'file' : 'files'})`)
+          const r = await commitPaths(v, shaItems(v, cleanWritten), `${HOST_APP}: rebuild kb index (${cleanWritten.length} ${cleanWritten.length === 1 ? 'file' : 'files'})`)
           commit = r.commit
           dropPending(v, r.paths, r.commit)
         }
@@ -7994,7 +7996,7 @@ export function apply(ctx) {
         if (toIndex.length) out.index = 'added'
       } else if (toIndex.length || nChanged) {
         const logEntry = nChanged
-          ? `${today()} · people · ${logText(dir)}/ · ${nChanged} person page${nChanged === 1 ? '' : 's'} from Echo (${out.added} new, ${out.changed + out.adopted} changed)`
+          ? `${today()} · people · ${logText(dir)}/ · ${nChanged} person page${nChanged === 1 ? '' : 's'} from ${HOST_APP} (${out.added} new, ${out.changed + out.adopted} changed)`
           : null
         const kbRes = await kbIndexVault(ctx, v, null, {
           logEntry,
@@ -8044,7 +8046,7 @@ export function apply(ctx) {
         if (lst && lst.kind === 'file' && lst.real != null) {
           const old = readSafe(v, logRel, 4 << 20)
           const n = out.added + out.changed + out.adopted
-          const line = `- ${today()} · people · ${logText(dir)}/ · ${n} person page${n === 1 ? '' : 's'} from Echo (${out.added} new, ${out.changed + out.adopted} changed)`
+          const line = `- ${today()} · people · ${logText(dir)}/ · ${n} person page${n === 1 ? '' : 's'} from ${HOST_APP} (${out.added} new, ${out.changed + out.adopted} changed)`
           try { ctx.fs.append(v.root, logRel, `${old && old !== '' && !old.endsWith('\n') ? '\n' : ''}${line}`); out.written.push(logRel) } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
         }
       }
@@ -8056,7 +8058,7 @@ export function apply(ctx) {
       else if (!clean.length) out.commit = `skipped: ${dirty.why || 'the files had changes of yours that weren\'t committed'}`
       else {
         const n = out.added + out.changed + out.adopted
-        const r = await commitPaths(v, shaItems(v, clean), `Echo: ${n} person page${n === 1 ? '' : 's'} → ${dir}/`)
+        const r = await commitPaths(v, shaItems(v, clean), `${HOST_APP}: ${n} person page${n === 1 ? '' : 's'} → ${dir}/`)
         out.commit = r.commit
         dropPending(v, r.paths, r.commit)
       }
@@ -8250,7 +8252,7 @@ export function apply(ctx) {
         const lst = statSafe(v, logRel)
         if (lst && lst.kind === 'file' && lst.real != null) {
           const old = readSafe(v, logRel, 4 << 20)
-          const line = `- ${today()} · ${state === 'updated' ? 'changed' : 'added'} · ${logText(rel)} · minutes of "${logText(n.title)}" from Echo`
+          const line = `- ${today()} · ${state === 'updated' ? 'changed' : 'added'} · ${logText(rel)} · minutes of "${logText(n.title)}" from ${HOST_APP}`
           try { ctx.fs.append(v.root, logRel, `${old && old !== '' && !old.endsWith('\n') ? '\n' : ''}${line}`); if (!written.includes(logRel)) written.push(logRel) } catch (e) { ctx.log(`log of ${v.id}: ${errText(e)}`) }
         }
       }
@@ -8263,7 +8265,7 @@ export function apply(ctx) {
     if (!v.commit) commit = 'off'
     else if (!clean.length) commit = `skipped: ${dirty.why || 'the files had changes of yours that weren\'t committed'}`
     else if (commitMode === 'now') {
-      const r = await commitPaths(v, items, `Echo: minutes of "${logText(n.title)}" (${n.date}) → ${notesDir}/`)
+      const r = await commitPaths(v, items, `${HOST_APP}: minutes of "${logText(n.title)}" (${n.date}) → ${notesDir}/`)
       commit = r.commit
       dropPending(v, r.paths, commit)
     } else commit = 'pending'
@@ -8363,7 +8365,7 @@ export function apply(ctx) {
       const cur = readJson(pendingPath(v.id), null)
       if (!cur || !(cur.items || []).length) return null
       const calls = cur.calls || []
-      const message = calls.length === 1 ? `Echo: minutes of "${logText(calls[0].title)}" (${calls[0].date}) → ${notesDirOf(v)}/` : `Echo: minutes of ${calls.length} calls`
+      const message = calls.length === 1 ? `${HOST_APP}: minutes of "${logText(calls[0].title)}" (${calls[0].date}) → ${notesDirOf(v)}/` : `${HOST_APP}: minutes of ${calls.length} calls`
       if (!v.commit) {
         ctx.store.remove(pendingPath(v.id))
         for (const c of calls) updateRec(c.call, (rec) => { const x = rec.saved.find((e) => e.vault === v.id && e.path === c.path); if (x && x.commit === 'pending') x.commit = 'off' })
@@ -9098,7 +9100,7 @@ export function apply(ctx) {
       } else if (ctx.inbox) { try { ctx.inbox.clear(`past:${v.id}`.slice(0, 80)) } catch { /* none */ } }
       let commit = v.commit ? 'skipped: nothing written' : 'off'
       if (v.commit && items.size) {
-        const r = await commitPaths(v, [...items.values()], `Echo: minutes of ${saved} past calls`)
+        const r = await commitPaths(v, [...items.values()], `${HOST_APP}: minutes of ${saved} past calls`)
         commit = r.commit
         dropPending(v, r.paths, commit)
         for (const c of todo) updateRec(String(c.id).replace(/^call:/, ''), (rec) => { const x = rec.saved.find((e) => e.vault === v.id); if (x && x.commit === 'pending') x.commit = commit })
@@ -9292,7 +9294,7 @@ export function apply(ctx) {
         if (info.repo) gitState = 'inside a repository'
         else {
           await ctx.git.init(picked, { branch: 'main' })
-          const c = await ctx.git.commit(picked, { paths: written, message: 'Start the vault from Echo\'s twin starter' })
+          const c = await ctx.git.commit(picked, { paths: written, message: `Start the vault from ${HOST_APP}'s twin starter` })
           first = c && c.rev ? c.rev : null
           gitState = first ? 'committed' : 'skipped: nothing to commit'
         }

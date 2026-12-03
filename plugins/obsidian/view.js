@@ -6,6 +6,7 @@
 // vault's "What Claude knows" section in Settings, the call the window shows, a sheet over a call's page.
 
 export async function createKnowledge(ctx, hooks = {}) {
+  const HOST_APP = /connect/i.test(String((ctx.host && ctx.host.name) || '')) ? 'Connect' : 'Echo'
   const v1 = new URL(import.meta.url).search
   const { KN_BASE, knDecode, knParseRoute, knRouteOf, knCallsRule, knTabCounts, knTabLabel, knSwitcherEntries, knChipState, knBuildTree, knPagesEmpty, knFilterGraph, knGraphStart, knIsolatedCount, knForceSim, knLabelPlan, knGraphHits, knShortLabel, knKeepDraft, knRestoreDraft, knDropDraft, knLineDiff, knToolRows, KN_HEALTH_KINDS, knHealthList, knHealthSelect, knHealthTrend, knTrendPath, knFixAll, knFixSummary, knHealthLoad, knLintNotice, knVersus, knLintState, knHealthState, knSourceState, knSourceChip, knIngestQueue, knIngestWaiting, knRunLine, knRunView, knIngestReview, knWriteSummary, knAddState, knAddArgs, knFirstOpen, knTakesDrops, knDropNote, knRunOpen, knRunMayLoad, knRunTake, knWhen, knHomeCards, knHomeNews, knHomeRecord, knTwinInstall, knTwinRemove, knSaveVault, knNewPageFolder, knPagesNow, knPageEditing } = await import(`./model.js${v1}`)
   const { knRead, knAct, knConnectArgs, knUnpickOf } = await import(`./seam.js${v1}`)
@@ -1292,7 +1293,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   const bytes = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`)
   const SRC_IC = { echo: () => IC.call, mail: () => IC.mail, teams: () => IC.chat, web: () => IC.globe }
   const srcIcon = (kind) => (SRC_IC[kind] || (() => IC.file))()
-  const KIND_WORD = { echo: 'from Echo', mail: 'mail', teams: 'Teams chat', web: 'web page' }
+  const KIND_WORD = { echo: HOST_APP === 'Connect' ? 'from Connect' : 'from Echo', mail: 'mail', teams: 'Teams chat', web: 'web page' }
   /** The vault's sources, the first open's question, the skill, the runs (`/ingest`); for the tab's number too. */
   async function loadIngest() {
     const v = vault(), g = ing(), seq = ++loadSeq
@@ -2207,7 +2208,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   const HOME_WHO = { minutes: 'echo', people: 'echo', starter: 'echo', editor: 'echo', 'new-page': 'echo', ingest: 'ingest', ask: 'ask', health: 'health', outside: 'out' }
   const HOME_SUG = { meeting: IC.cal, note: IC.file, actions: IC.tasks, contradiction: IC.warn }
-  const HOME_KIND = { echo: 'Echo', mail: 'mail', teams: 'Teams', web: 'web', file: 'files' }
+  const HOME_KIND = { echo: HOST_APP === 'Connect' ? 'Connect' : 'Echo', mail: 'mail', teams: 'Teams', web: 'web', file: 'files' }
   /** A path as the vault's pages see it (the pages root left off). */
   const inPages = (p) => { const r = ((vault() || {}).paths || {}).pages || ''; return r && String(p).startsWith(`${r}/`) ? String(p).slice(r.length + 1) : String(p) }
   function homeView() {

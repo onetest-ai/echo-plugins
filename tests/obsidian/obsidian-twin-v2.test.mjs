@@ -69,13 +69,13 @@ const FORBIDDEN_TERMS = [
   /\bshandrokha\b/i,
 ]
 
-test('TWIN is twin@2, echo-plugin.json is 1.3.0, and starter/twin ships exact Compiled Twin v2 file set', async () => {
+test('TWIN is twin@2, echo-plugin.json is 1.3.1, and starter/twin ships exact Compiled Twin v2 file set', async () => {
   assert.equal(obs.TWIN, 'twin@2')
   assert.ok(Array.isArray(obs.STARTER_FILES), 'STARTER_FILES exported')
   assert.deepEqual([...obs.STARTER_FILES].sort(), EXPECTED_TWIN_V2_FILES)
 
   const manifest = JSON.parse(nfs.readFileSync(npath.join(PKG, 'echo-plugin.json'), 'utf8'))
-  assert.equal(manifest.version, '1.3.0')
+  assert.equal(manifest.version, '1.3.1')
   assert.equal(manifest.echo, '>=0.10.7')
 
   const onDisk = walkFiles(npath.join(PKG, 'starter/twin'))

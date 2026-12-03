@@ -152,3 +152,45 @@ test('Health\'s fixes, the AI checks and Ingest answer now: without Claude in th
   await assert.rejects(ctx.run('fix', { id: 'twin', key: 'broken:x' }), /isn't there any more/)
   assert.deepEqual(acts(ctx), [], 'nothing written')
 })
+
+test('home and commits name Connect when ctx.host is CodeMie Connect, and new notes say New in Connect', async (t) => {
+  if (!hasGit) return t.skip('git not available')
+  const root = twin(tmp())
+  sh(root, 'init', '-b', 'main')
+  sh(root, 'add', '.')
+  sh(root, 'commit', '-m', 'Initial vault')
+  const rec = { schema: 1, id: 'twin', name: 'Twin', root, state: 'ready', confirmed: true, added_at: '2026-11-01T09:00:00.000Z', commit: true, structure: 'confirmed' }
+  const callName = '2026-11-05_100000-dyson-planning'
+  const ctx = fakeCtx({
+    id: 'obsidian',
+    terminal: false,
+    folders: [root],
+    disk: true,
+    git: true,
+    markdown: true,
+    store: { 'vaults.json': JSON.stringify([rec]) },
+    echo: {
+      clients: [{ id: 'acme', name: 'Acme' }],
+      threads: [{ id: 'acme-rollout', name: 'Rollout', client: 'acme' }],
+      calls: [{ id: `call:${callName}`, name: callName, title: 'Dyson planning', started_at: '2026-11-05T10:00:00Z', has_minutes: true }],
+      source: () => ({ id: `call:${callName}`, name: callName, title: 'Dyson planning', date: '2026-11-05', started_at: '2026-11-05T10:00:00Z', stamp: 's1', minutes: '# Dyson planning\n\n## Summary\n\nPlanned workstream.\n', revision: 'r1' }),
+    },
+    profiles: { default: 'p1', profiles: [{ id: 'p1', name: 'Claude' }] },
+  })
+  ctx.host = { name: 'CodeMie Connect', version: '0.2.0', engine: '1.0' }
+  apply(ctx)
+  await ctx.run('reread', { id: 'twin' })
+
+  const saved = await ctx.run('save_minutes', { call: callName, vault: 'twin' })
+  assert.ok(saved.path.startsWith('knowledge/notes/2026-11-05-'))
+  assert.match(sh(root, 'log', '-1', '--format=%s').trim(), /^Connect: minutes of "Dyson planning"/)
+
+  const notePage = saved.path.replace(/^knowledge\//, '')
+  const cur = await ctx.run('page', { id: 'twin', path: notePage })
+  await ctx.run('save_page', { id: 'twin', path: notePage, text: `${cur.text}\nEdited line.\n`, base: cur.base })
+
+  const h = await ctx.run('home', { id: 'twin' })
+  const rows = h.whats_new.rows.filter((r) => r.path === notePage)
+  assert.equal(rows.length, 2)
+  assert.deepEqual(rows.map((r) => [r.kind, r.who]), [['edit', 'Edited in Connect'], ['new', 'New in Connect']])
+})

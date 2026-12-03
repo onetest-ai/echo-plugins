@@ -67,7 +67,8 @@ reading commands but `rename_plan` are there too, also in a run that only reads.
 ## Calls and sources
 
 - Echo saves a call's minutes into its vault (`queue_call` pre-minutes choice, else thread → client → default from
-  `set_default_vault`, when Auto); notes say `origin: echo` and `echo_call:`. In `twin@2` (`raw_link`), `save_minutes` /
+  `set_default_vault`, when Auto); notes say `origin: echo` and `echo_call:`. In the user's twin — the one vault set as
+  it (`vaults_summary`: `schema: "twin@2"`, `twinVaultId`), never one that only looks like a twin — `save_minutes` /
   `save_call_smart` writes verbatim transcripts once to `raw_inbox/<teams|echo>/<date>-<slug>.<vtt|md>` with YAML `raw:`
   links (no inline transcript), infers taxonomy tags + `related:` topics, and updates `INDEX.md`, `notes/INDEX.md`,
   `LOG.md` and `registers/`. Don't write minutes yourself: use `save_minutes '{"call":"<folder>"}'` (asks first);
@@ -87,6 +88,8 @@ reading commands but `rename_plan` are there too, also in a run that only reads.
 ## Where the user manages it
 
 - Vaults, descriptions, scope, pages and graph: the Knowledge activity (⌘K "Connect a folder…"), Settings tab.
+- Which vault is their twin: Vault Settings → Structure → Your twin (`set '{"id","key":"twin","value":"on"}'` moves it
+  from the vault that was; set it only when the user asks).
 - Call routing & meeting settings: Thread/Client Profile → Knowledge vault; Vault Settings → Meeting notes &
   transcripts; pre-minutes per-call picker: the call header's Knowledge chip (*Send to Knowledge…*).
 - Skills (`.claude/skills/`: `twin`, `twin-capture`, `kb-health`, `process-inbox`): Settings → Skills (global install

@@ -34,8 +34,11 @@ with it and what to leave alone. You correct the description, and from then on C
   for every change Echo makes.
 - **Each vault's settings** (`echoctl plugin call obsidian set '{"id", "key", "value"}'`): the AI profile that reads it,
   whether it takes your calls' minutes (`minutes`: auto, ask or off), how transcripts are stored (`transcript_mode`:
-  `raw_link`, `inline` or `none`), whether matched Twin v2 topic pages auto-compile (`compile_topics`), whether Echo
-  commits what it writes, and its folders if Echo found them wrong. `set_default_vault` (`default`) names the default
+  `raw_link`, `inline` or `none`), whether it is **your twin** (`twin`: on or off — one vault at most; setting it on
+  one vault unsets the one that was, and says which), whether matched topic pages of your twin auto-compile
+  (`compile_topics`), whether Echo commits what it writes, and its folders if Echo found them wrong. Your twin is a
+  setting, never guessed: a vault laid out as a twin (`INDEX.md` in every folder, `GUIDE.md`, `registers/`) is only
+  offered it in its Settings ("Your twin") and is treated as any vault until you set it. `set_default_vault` (`default`) names the default
   vault unrouted calls and Teams meetings go to when no thread or client vault is set (and the first vault connected or
   created in the app becomes the default automatically when none is set); `vaults_summary` lists every vault's schema,
   health score and meeting settings in one read.
@@ -71,8 +74,8 @@ with it and what to leave alone. You correct the description, and from then on C
   the default vault (a call in two threads with two vaults goes into both); set it on a thread's or client's Profile
   ("Knowledge vault": inherited, a vault, or none), in `Knowledge → <vault> → Settings` (*Default vault for meetings*),
   or per call before minutes finish (`queue_call`). Auto saves the note as soon as Echo has written the minutes; Ask
-  (*Only when selected*) and Off only when you queue the call or run `save_minutes` / `save_call_smart`. In Compiled
-  Twin v2 (`twin@2`) vaults (`transcript_mode: raw_link` by default), the verbatim transcript (`.vtt` when available,
+  (*Only when selected*) and Off only when you queue the call or run `save_minutes` / `save_call_smart`. In your twin
+  (the vault set as it: `twin@2`; `transcript_mode: raw_link` by default), the verbatim transcript (`.vtt` when available,
   else speaker-attributed `.md`) is written once to `raw_inbox/<teams|echo>/<YYYY-MM-DD>-<slug>.<vtt|md>` — never
   overwriting an existing raw file — and linked via `raw: [raw_inbox/…]` in the note's YAML frontmatter instead of
   pasting `## Transcript` inline; `summary` is clamped cleanly to `<= 220` chars, domain tags are inferred from
@@ -109,7 +112,8 @@ with it and what to leave alone. You correct the description, and from then on C
   mail of a vault's threads are queued by its rule (`ingest.calls`, `ingest.mail`: off, add, prepare) with nothing
   written into the vault; preparing a batch (`prepare_sources`, and each Ingest run first) writes them, reading a
   mail's own text only then.
-- **A new vault from the twin preset** (`new_vault`): the structure of a personal knowledge twin (`twin@2`) — rules for
+- **A new vault from the twin preset** (`new_vault`): the structure of a personal knowledge twin, set as your twin
+  (`twin@2`; the vault that was your twin no longer is) — rules for
   agents (`AGENTS.md`, `CLAUDE.md`, `knowledge/GUIDE.md`), generated indexes (`knowledge/INDEX.md` and per-folder
   `INDEX.md`), `DECISIONS.md` and `OPEN_QUESTIONS.md` registers, `LOG.md`, tags and terms, a profile to fill,
   templates (`meeting-note.md`, `topic-page.md`, `page.md`), its `.gitignore` (tracking text sources in `raw_inbox/`

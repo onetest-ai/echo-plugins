@@ -61,3 +61,21 @@ test('one twin per person: setting a vault as the twin unmarks the one that was;
   assert.deepEqual(vaults.map((v) => v.template), ['twin@2', null, 'twin@1'])
   assert.equal(changed, true)
 })
+
+test('Health on an ordinary vault counts its index.md pages, registers/ and GUIDE.md as pages, as before', async () => {
+  const w = world()
+  const v = await w.vault('Plain')
+  await w.ctx.run('set', { id: v.id, key: 'twin', value: 'off' })
+  write(v.root, 'knowledge/projects/index.md', '---\ntitle: Projects\ndate: 2026-11-01\ntags: [topic]\n---\n# Projects\n')
+  const c = await w.ctx.run('checks', { id: v.id })
+  const scope = c.pages_in_scope
+  // The same page in the twin is a generated file, left out.
+  await w.ctx.run('set', { id: v.id, key: 'twin', value: 'on' })
+  const t = await w.ctx.run('checks', { id: v.id })
+  assert.ok(scope > t.pages_in_scope, `ordinary ${scope} > twin ${t.pages_in_scope}`)
+  assert.equal(obs.isStructuralPage('projects/index.md', 'INDEX.md', new Set(), { twinV2: false }), false)
+  assert.equal(obs.isStructuralPage('registers/DECISIONS.md', 'INDEX.md', new Set(), { twinV2: false }), false)
+  assert.equal(obs.isStructuralPage('GUIDE.md', 'INDEX.md', new Set(), { twinV2: false }), false)
+  assert.equal(obs.isStructuralPage('a/README.md', 'INDEX.md', new Set(), { twinV2: false }), true)
+  assert.equal(obs.isStructuralPage('projects/index.md', 'INDEX.md', new Set(), { twinV2: true }), true)
+})

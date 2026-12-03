@@ -1552,9 +1552,13 @@ export function meetingTag(minutesTag, taxonomyText) {
  *  The answer has the Rust `Checks`' fields as serde writes them, and `broken_links` (`[[page, link]]`). */
 const TWIN_V2_REQUIRED_PROPS = new Set(['title', 'date', 'summary', 'tags'])
 
+/** A file the checks leave out: the index, a taxonomy, a README — and in the user's twin only, its generated or
+ *  reference files too (every `INDEX.md`, `registers/`, `templates/`, root `GUIDE.md`/`LOG.md`, pages outside
+ *  `knowledge/`). An ordinary vault's `index.md` pages are pages. */
 export function isStructuralPage(p, indexPage = null, taxonomies = null, opts = null) {
   if (p === indexPage || (taxonomies && taxonomies.has(p))) return true
   const twinV2 = !!(opts && opts.twinV2)
+  if (!twinV2) return asciiLower(p.split('/').pop()) === 'readme.md'
   const knPrefix = (opts && opts.knPrefix) || ''
   if (twinV2 && knPrefix && !p.startsWith(`${knPrefix}/`)) return true
   const sub = knPrefix && p.startsWith(`${knPrefix}/`) ? p.slice(knPrefix.length + 1) : p

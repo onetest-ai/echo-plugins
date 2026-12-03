@@ -4352,12 +4352,13 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
   // QuickJS 64 MB budget: read <= 20 files per batch and extract register items immediately so full text is never retained.
   const KB_INDEX_BATCH = 20
   const pages = []
+  const unreadable = [] // pages that couldn't be read now: still there, never logged as removed
   for (let i = 0; i < pageEntries.length; i += KB_INDEX_BATCH) {
     const chunk = pageEntries.slice(i, i + KB_INDEX_BATCH)
     const texts = await ctx.fs.readMany(v.root, chunk.map((c) => c.rel), 2 << 20)
     chunk.forEach((c, idx) => {
       const text = texts[idx]
-      if (text == null || text.includes('\0')) return
+      if (text == null || text.includes('\0')) { unreadable.push(c.sub); return }
       const sp = scanPage(c.sub, text, c.size, c.mtime, { full: true })
       const meta = twinPageMeta(sp)
       const statusProp = fmGet(sp.props, 'status')
@@ -4504,10 +4505,11 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
   outputs.set(knPath('registers/DECISIONS.md'), regs.decisionsMd)
   outputs.set(knPath('registers/OPEN_QUESTIONS.md'), regs.questionsMd)
 
-  // LOG.md: track added/removed pages across runs plus optional explicit `opts.logEntry`
+  // LOG.md: pages added and removed since the last rebuild, plus an explicit `opts.logEntry`. The first rebuild (no
+  // list kept yet) records its list silently, with one line; a page that couldn't be read now isn't "removed".
   const day = opts.today || ymd(new Date())
   const storeKey = v && v.id ? `vaults/${v.id}/kb-indexed.json` : null
-  const currentSet = new Set(pages.map((p) => p.path))
+  const currentSet = new Set([...pages.map((p) => p.path), ...unreadable])
   let prevSet = null
   if (storeKey && ctx.store && ctx.store.read) {
     try {
@@ -4516,27 +4518,7 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
         const parsed = JSON.parse(raw)
         if (Array.isArray(parsed.pages)) prevSet = new Set(parsed.pages)
       }
-    } catch { /* rebuilt below */ }
-  }
-  if (!prevSet) {
-    const seeded = indexListedPaths(
-      v,
-      walked
-        .filter((f) => knDir ? f.path.startsWith(`${knDir}/`) : true)
-        .map((f) => {
-          const sub = knDir ? f.path.slice(knDir.length + 1) : f.path
-          const txt = asciiLower(sub.split('/').pop()) === 'index.md' ? (readExisting(f.path) || '') : ''
-          return { path: toPageRel(v, f.path) ?? sub, links: txt ? scanPage(sub, txt).links : [] }
-        })
-    )
-    if (seeded) {
-      prevSet = new Set(
-        [...seeded].map((p) => {
-          const vrel = toVaultRel(v, p)
-          return knDir && vrel.startsWith(`${knDir}/`) ? vrel.slice(knDir.length + 1) : vrel
-        })
-      )
-    }
+    } catch { /* a first rebuild */ }
   }
   const logRel = knPath('LOG.md')
   const prevLog = readExisting(logRel)
@@ -4549,8 +4531,8 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
     for (const p of [...prevSet].sort(cmpStr)) {
       if (!currentSet.has(p) && !(explicit && explicit.includes(p))) logLines.push(`- ${day} removed: ${p}`)
     }
-  } else if (prevLog === null) {
-    logLines.push(`- ${day} index created: ${currentSet.size} files`)
+  } else {
+    logLines.push(`- ${day} index built: ${pages.length} page${pages.length === 1 ? '' : 's'}`)
   }
   if (explicit) {
     const bullet = `- ${explicit}`
@@ -7319,8 +7301,17 @@ export function apply(ctx) {
     }
     return keys
   }
+  // A call queued before its minutes that never came (its minutes never written, or never matched) expires.
+  const QUEUED_DAYS = 14
+  const queuedStale = (e, now = Date.now()) => {
+    const t = e && typeof e === 'object' ? Date.parse(e.updatedAt || '') : NaN
+    return !Number.isFinite(t) || now - t > QUEUED_DAYS * 86400000
+  }
   const readQueuedCalls = () => {
-    try { return readJson(QUEUED_CALLS_PATH, {}) || {} } catch { return {} }
+    let m = {}
+    try { m = readJson(QUEUED_CALLS_PATH, {}) || {} } catch { return {} }
+    const now = Date.now()
+    return Object.fromEntries(Object.entries(m).filter(([, e]) => !queuedStale(e, now)))
   }
   const findQueuedCall = (c0, map = readQueuedCalls()) => {
     const keys = queuedCallKeys(c0)
@@ -7338,7 +7329,8 @@ export function apply(ctx) {
       const wantDate = sanitizeCallDate(c0.date, sanitizeCallDate(c0.started_at, ''))
       for (const [k, entry] of Object.entries(map)) {
         if (!entry || typeof entry !== 'object' || !String(k).startsWith('meeting:')) continue
-        if (entry.title && asciiLower(oneLine(entry.title)) === wantTitle && (!wantDate || !entry.date || entry.date === wantDate)) {
+        // By its title only on the same day, both dates known.
+        if (entry.title && asciiLower(oneLine(entry.title)) === wantTitle && wantDate && entry.date && entry.date === wantDate) {
           return { key: k, entry }
         }
       }
@@ -7415,8 +7407,9 @@ export function apply(ctx) {
       updatedAt,
     }
     updateJson(QUEUED_CALLS_PATH, {}, (m) => {
+      const now = Date.now()
       for (const [k, e] of Object.entries(m)) {
-        if (k !== primaryKey && e && Array.isArray(e.aliases) && e.aliases.some((a) => keys.includes(a))) delete m[k]
+        if (k !== primaryKey && (queuedStale(e, now) || (e && Array.isArray(e.aliases) && e.aliases.some((a) => keys.includes(a))))) delete m[k]
       }
       m[primaryKey] = stored
     })
@@ -7756,7 +7749,9 @@ export function apply(ctx) {
     return { commit: rev || 'skipped: nothing changed', paths: rev ? ok : [], changed: changedNow }
   }
   const shaItems = (v, paths) => paths.map((p) => ({ path: p, sha: (statSafe(v, p, { sha: true }) || {}).sha || null }))
-  own('kb_index', async ({ id, logEntry, today: dayArg, cleanPaths }) => {
+  // `cleanPaths` (files counted clean in git though they aren't) is never taken from a caller: only Echo's own writes
+  // pass it, to kbIndexVault directly.
+  own('kb_index', async ({ id, logEntry, today: dayArg }) => {
     const v = vaultOf(id)
     if (!available(v)) throw new Error(`the vault's folder isn't there: ${v.root}`)
     if (hiddenText(v.root)) throw new Error(hiddenText(v.root))
@@ -7766,7 +7761,6 @@ export function apply(ctx) {
       const res = await kbIndexVault(ctx, v, ix, {
         logEntry,
         today: dayArg,
-        cleanPaths,
         dirtyCheck: async (rels) => {
           if (!v.commit || !rels.length) return CLEAN
           dirty = absorbPending(v, await dirtyOf(v, rels))
@@ -8332,9 +8326,10 @@ export function apply(ctx) {
     const shouldCompile = how.compileTopics != null ? !!how.compileTopics : effectiveCompileTopics(v)
     if (twinV2 && shouldCompile && Array.isArray(n.matchedTopics) && n.matchedTopics.length) {
       const topicsToCompile = [...n.matchedTopics]
+      // One run at a time (a vault has one run going at most): each topic after the run before it ended.
       Promise.resolve().then(async () => {
         for (const topicPath of topicsToCompile) {
-          try { await own.compile_topic({ id: v.id, path: topicPath, wait: false }) } catch (err) { ctx.log(`compile_topic ${v.id}:${topicPath}: ${errText(err)}`) }
+          try { await own.compile_topic({ id: v.id, path: topicPath, wait: true }) } catch (err) { ctx.log(`compile_topic ${v.id}:${topicPath}: ${errText(err)}`) }
         }
       }).catch((err) => ctx.log(`compile_topic ${v.id}: ${errText(err)}`))
     }

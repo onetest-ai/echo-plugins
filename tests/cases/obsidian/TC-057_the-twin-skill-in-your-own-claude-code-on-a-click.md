@@ -1,6 +1,6 @@
 ---
 id: TC-057
-title: The twin skill for every Claude Code session — shown first, added to your own Claude Code only on your click (Install, Update…, Remove), one name a vault, never over a skill that is there already, its record forgotten when Echo no longer has it; on test data only in the test's own Claude Code folder
+title: The twin skills (/twin, /twin-capture, /kb-health) for every Claude Code session — shown first, added to your own Claude Code only on your click (Install, Update…, Remove), one name per skill, never over a skill that is there already, its record forgotten when Echo no longer has it; on test data only in the test's own Claude Code folder
 priority: high
 type: functional
 requirements: [F-OB-64, F-OB-41]
@@ -11,10 +11,10 @@ data: standard
 tags: [obsidian, knowledge, skills, twin, window]
 ---
 
-# TC-057: The twin skill in your own Claude Code, on a click
+# TC-057: The twin skills in your own Claude Code, on a click
 
 ## Preconditions
-- TC-038 done (my-twin has its own `.claude/skills/twin`), `. <dir>/env`; `<base_url>` the window; headless Playwright
+- TC-038 done (my-twin has its own `.claude/skills/{twin,twin-capture,kb-health}`), `. <dir>/env`; `<base_url>` the window; headless Playwright
 - Before any step: `case "$CLAUDE_CONFIG_DIR" in "<dir>"/*) ;; *) exit 1;; esac` and `ECHOCTL_TEST_OPEN_LOG_ONLY` set — Echo writes a
   plugin's skill only into the test's own Claude Code folder on test data (it refuses when none is set); never `~/.claude`
 
@@ -22,7 +22,7 @@ tags: [obsidian, knowledge, skills, twin, window]
 
 | # | Action | Expected Result |
 |---|--------|----------------|
-| 1 | `#obsidian:knowledge/my-twin/settings` → Skills | The row "Use /twin from any Claude Code session": "A copy of this vault's twin skill with its paths, in ~/.claude/skills/my-twin/ — shown first, yours to remove.", *Install…* |
+| 1 | `#obsidian:knowledge/my-twin/settings` → Skills | Rows for `/twin`, `/twin-capture` and `/kb-health`, including "Use /twin from any Claude Code session": "A copy of this vault's twin skill with its paths, in ~/.claude/skills/my-twin/ — shown first, yours to remove.", *Install…* |
 | 2 | *Install…* | The sheet "Use /twin from any Claude Code session": Name `my-twin`, "This vault's own twin skill, its paths made absolute to the vault…", the whole file: `name: my-twin`, the description, a line "Echo's copy of the twin skill of the vault “My twin” (my-twin)", paths `<the vault>/knowledge/…`; *Install* |
 | 3 | *Install* | "/my-twin is in your Claude Code: ~/.claude/skills/my-twin/SKILL.md."; the row: "installed as /my-twin", *Update…*, *Remove*; `cat "$CLAUDE_CONFIG_DIR/skills/my-twin/SKILL.md"` is the file shown; `cat "$ECHOCTL_CONFIG_DIR/plugins/claude-skills.json"` `{"my-twin": "obsidian"}`; `ls ~/.claude/skills/my-twin` — no such folder |
 | 4 | *Remove* | "/my-twin is out of your Claude Code."; the row offers *Install…* again; `$CLAUDE_CONFIG_DIR/skills` empty, the record `{}` |

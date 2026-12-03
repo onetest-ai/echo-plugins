@@ -8,7 +8,9 @@ import * as nfs from 'node:fs'
 import * as npath from 'node:path'
 import { routeCall, noteFileName, summaryLine, yamlValue, relativeTo, fmSplit, fmParse, fmGet, propText, activityRecent } from '../../plugins/obsidian/main.js'
 import { MINUTES, CALL } from './echo-data.mjs'
-import { world, call, read, write, exists, hasGit, gitOut } from './world.mjs'
+import { world as baseWorld, call, read, write, exists, hasGit, gitOut } from './world.mjs'
+
+const world = (opts = {}) => baseWorld({ twin1: true, ...opts })
 
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 

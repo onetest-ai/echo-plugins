@@ -51,7 +51,7 @@ export function knReadOf(path) {
     }
     case 'calls': return { command: 'source_calls', args: { id, q: q.q || '' } }
     case 'm365': return { command: 'source_m365', args: { id, q: q.q || '' } }
-    case 'twin-text': return { command: 'twin_text', args: { id, name: q.name || '', reserve: q.reserve === '1' } }
+    case 'twin-text': return { command: 'twin_text', args: { id, ...(q.skill ? { skill: q.skill } : {}), name: q.name || '', reserve: q.reserve === '1' } }
     case 'preview': return { command: 'minutes_preview', args: { id, call: q.call || '', stem: q.stem || '' } }
   }
   return null
@@ -81,8 +81,9 @@ const ACTIONS = {
   kn_remove: ['remove'], kn_reread: ['reread'], kn_confirm_structure: ['confirm_structure'], kn_set: ['set'], kn_ignore: ['ignore'], kn_call_choice: ['call_choice'],
   kn_new_page: ['new_page', (a) => ({ id: a.id, folder: a.folder || '', title: a.name, template: a.template || null, index_row: !!a.row })],
   kn_add: ['add', (a) => ({ root: a.pick, name: a.name, minutes: a.minutes, commit: !!a.commit, profile: a.profile || '', anyway: true })],
-  kn_new: ['new_vault'], kn_save_minutes: ['save_minutes'], kn_past: ['past'], kn_twin: ['twin'], kn_people_sync: ['people_sync'],
-  kn_fix: ['fix'], kn_fix_all: ['fix_all'], kn_lint: ['lint'], kn_lint_stop: ['lint_stop'],
+  kn_new: ['new_vault'], kn_save_minutes: ['save_minutes'], kn_save_call_smart: ['save_call_smart'], kn_past: ['past'], kn_twin: ['twin'], kn_people_sync: ['people_sync'],
+  kn_set_default_vault: ['set_default_vault'], kn_queue_call: ['queue_call'], kn_vaults_summary: ['vaults_summary'],
+  kn_fix: ['fix'], kn_fix_all: ['fix_all'], kn_lint: ['lint'], kn_lint_stop: ['lint_stop'], kn_kb_index: ['kb_index'], kn_compile_topic: ['compile_topic'],
   kn_ingest_run: ['ingest_go'], kn_ingest_stop: ['ingest_stop'], kn_change: ['change'], kn_ingest_apply: ['ingest_apply'],
   kn_ingest_discard: ['ingest_discard'], kn_ingest_requeue: ['ingest_requeue'], kn_source_skip: ['source_skip'],
   kn_baseline: ['baseline', (a) => ({ vault: a.id, done: !!a.done })], kn_give_again: ['give_again'], kn_ingest_skill: ['ingest_skill'], kn_pick_files: ['pick_files'], kn_source_add: ['source_add'],
@@ -118,7 +119,7 @@ export async function knAct(call, cmd, args = {}) {
     const id = a.command === 'add' ? r && r.id : a.args.id
     const all = await call('kn', id ? { id } : {})
     const vault = ((all && all.vaults) || []).find((v) => v.id === id) || { id, name: a.args.name || id }
-    return { ...(a.command === 'add' ? r : {}), vault }
+    return { ...(a.command === 'add' ? r : {}), ...(r && Array.isArray(r.unmarked) ? { unmarked: r.unmarked } : {}), vault }
   }
   if (a.command === 'index_add') return { ...r, added: r.added || 0 }
   return r

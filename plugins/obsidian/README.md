@@ -33,13 +33,24 @@ with it and what to leave alone. You correct the description, and from then on C
   committed yet); a commit of just that file when the vault's `commit` is on; and a line in the vault's activity log
   for every change Echo makes.
 - **Each vault's settings** (`echoctl plugin call obsidian set '{"id", "key", "value"}'`): the AI profile that reads it,
-  whether it takes your calls' minutes (`minutes`: auto, ask or off), whether Echo commits what it writes, its folders
-  if Echo found them wrong. `default` names the vault a call's minutes go to when its thread or client has none.
+  whether it takes your calls' minutes (`minutes`: auto, ask or off), how transcripts are stored (`transcript_mode`:
+  `raw_link`, `inline` or `none`), whether it is **your twin** (`twin`: on or off — one vault at most; setting it on
+  one vault unsets the one that was, and says which), whether matched topic pages of your twin auto-compile
+  (`compile_topics`), whether Echo commits what it writes, and its folders if Echo found them wrong. Your twin is a
+  setting, never guessed: a vault laid out as a twin (`INDEX.md` in every folder, `GUIDE.md`, `registers/`) is only
+  offered it in its Settings ("Your twin") and is treated as any vault until you set it. `set_default_vault` (`default`) names the default
+  vault unrouted calls and Teams meetings go to when no thread or client vault is set (and the first vault connected or
+  created in the app becomes the default automatically when none is set); `vaults_summary` lists every vault's schema,
+  health score and meeting settings in one read.
 - **The Knowledge activity** (Knowledge in the activity bar, the folder of notes icon; #17's Knowledge 0.1.1 client):
   a vault's Home (what changed, its health, where to start reading), Pages (read, edit, conflicts, history), Graph,
-  Ingest, Health and Settings — with "What Claude knows" (the description above and whom the vault is for). *Ask the
-  vault* opens Claude Code in Echo's panel, in the vault as its own project: you ask there. A call's page shows where
-  its minutes go (its chip, its ⋯ items, the line while they come). The activity's badge counts the changes waiting
+  Ingest, Health and Settings — with "What Claude knows" (the description above and whom the vault is for) and a unified
+  **Meeting notes & transcripts** card (Default vault for meetings, Automatically / Only when selected / Off, Transcript
+  storage, and Index, Registers & Topics). *Ask the vault* opens Claude Code in Echo's panel, in the vault as its own
+  project: you ask there. A call's page shows where its minutes go both **before** and **after** minutes are written:
+  before minutes exist, the header chip (`Send to Knowledge…` / `Auto → <vault>` / `Will add to <vault> (+ transcript)`)
+  and ⋯ menu open a pre-minutes sheet (`queue_call`) to pick a vault, skip the call, or toggle `raw_inbox/` transcript
+  storage while the `call.minutes` line shows the queued destination. The activity's badge counts the changes waiting
   for your review and the findings only you can decide. Settings → From plugins → Knowledge lists the vaults and opens
   them.
 - **Health** — the code checks' findings (pages the index doesn't list, broken links, pages without properties, tags
@@ -61,12 +72,19 @@ with it and what to leave alone. You correct the description, and from then on C
   run by itself once 5 sources are queued or the first has waited 24 hours (Settings → Ingest), never per call.
 - **Your calls' minutes into your vaults** — each call goes to the vault set on its thread, else its client's, else
   the default vault (a call in two threads with two vaults goes into both); set it on a thread's or client's Profile
-  ("Knowledge vault": inherited, a vault, or none) with that vault's Auto / Ask / Off. Auto saves the note as soon as
-  Echo has written the minutes; Ask and Off only when you say (`save_minutes`). The note is Echo's minutes as they are
-  — its properties (people, client, threads, summary), the vault's notes folder and naming, a row in its index and a
-  line in its `log.md` — never over a note you changed (kept; replaced or a new one beside it only on your word), and
-  never into a vault read by another AI profile than the call's unless you say "anyway". Echo commits its notes once
-  after two quiet minutes, only its own files. `past_minutes` saves the calls since a day in one commit.
+  ("Knowledge vault": inherited, a vault, or none), in `Knowledge → <vault> → Settings` (*Default vault for meetings*),
+  or per call before minutes finish (`queue_call`). Auto saves the note as soon as Echo has written the minutes; Ask
+  (*Only when selected*) and Off only when you queue the call or run `save_minutes` / `save_call_smart`. In your twin
+  (the vault set as it: `twin@2`; `transcript_mode: raw_link` by default), the verbatim transcript (`.vtt` when available,
+  else speaker-attributed `.md`) is written once to `raw_inbox/<teams|echo>/<YYYY-MM-DD>-<slug>.<vtt|md>` — never
+  overwriting an existing raw file — and linked via `raw: [raw_inbox/…]` in the note's YAML frontmatter instead of
+  pasting `## Transcript` inline; `summary` is clamped cleanly to `<= 220` chars, domain tags are inferred from
+  `TAG_TAXONOMY.md` + `TERMS_TAXONOMY.md`, matching `topics/*.md` pages are linked under `related:`, and `kb_index`
+  deterministically updates `knowledge/INDEX.md`, `notes/INDEX.md`, `LOG.md`, `DECISIONS.md` and `OPEN_QUESTIONS.md` in
+  the same git commit (with optional background `compile_topic` when `compile_topics` is enabled). A note you changed is
+  never written over (kept; replaced or a new one beside it only on your word), and a call on another explicit AI
+  profile is never saved without `"anyway"`. Echo commits rule-saved notes once after two quiet minutes, only its own
+  files. `past_minutes` saves the calls since a day in one commit.
 - **Your people as person pages** — Echo's people (People in a thread) get a page each, `people/<Name>.md` in the
   vault's pages folder (`knowledge/people/` in a twin; a `people` folder it has already), in the vaults their threads'
   calls go to — each page listing only that vault's threads, with their role and stance, and only threads on the
@@ -94,14 +112,21 @@ with it and what to leave alone. You correct the description, and from then on C
   mail of a vault's threads are queued by its rule (`ingest.calls`, `ingest.mail`: off, add, prepare) with nothing
   written into the vault; preparing a batch (`prepare_sources`, and each Ingest run first) writes them, reading a
   mail's own text only then.
-- **A new vault from the twin preset** (`new_vault`): the structure of a personal knowledge twin — rules for agents, an
-  index with a table per section, tags and terms, a profile to fill, templates, its `.gitignore` and its skills
-  (`/twin` to find, answer and remember; `/process-inbox` for Ingest) — in a new or empty folder, in git when you like.
+- **A new vault from the twin preset** (`new_vault`): the structure of a personal knowledge twin, set as your twin
+  (`twin@2`; the vault that was your twin no longer is) — rules for
+  agents (`AGENTS.md`, `CLAUDE.md`, `knowledge/GUIDE.md`), generated indexes (`knowledge/INDEX.md` and per-folder
+  `INDEX.md`), `DECISIONS.md` and `OPEN_QUESTIONS.md` registers, `LOG.md`, tags and terms, a profile to fill,
+  templates (`meeting-note.md`, `topic-page.md`, `page.md`), its `.gitignore` (tracking text sources in `raw_inbox/`
+  while ignoring heavy binaries) and its skills (`/twin` to find, answer and remember; `/twin-capture` to capture
+  session knowledge with a verbatim raw source; `/kb-health` to audit behind topics, topic candidates and
+  contradictions; `/process-inbox` with `meeting-note-writer` and `topic-compiler` for Ingest) — in a new or empty
+  folder, in git when you like.
   Each skill is Markdown that runs nothing (Echo checks it); Obsidian's settings for `knowledge/` come too
   (`knowledge/.obsidian/app.json`, `templates.json`: relative Markdown links, the templates folder). The plugin's setting
   "Where the twin preset puts its twin skill": the vault (its own `.claude/skills`), or global — your own Claude Code
   (`~/.claude/skills`), for every session: Knowledge shows you the skill first and adds it only when you click
-  Install; Update and Remove are in the vault's Settings → Skills, and Echo never touches a skill it didn't add.
+  Install; `/twin`, `/twin-capture` and `/kb-health` can each be added, updated or removed in the vault's Settings →
+  Skills, and Echo never touches a skill it didn't add.
   A vault without `process-inbox` gets the starter's on your word (Ingest → Add the starter's process-inbox).
 - **Tags through Echo's dictionary** — a tag your Echo dictionary (Settings → Vocabulary) knows by another name (`#akme` for Acme Corp) is
   written as that name in what Echo proposes: an Ingest run's pages (said on the change), an AI check's fix, and

@@ -1,6 +1,6 @@
 # Tag Taxonomy
 
-> The allowed tags of this vault. Obsidian-compatible. **Only tags listed here may be used.**
+> Controlled tag vocabulary for {{vault.name}}. Obsidian-compatible. **Only tags listed here may be used.**
 > Last updated: {{vault.date}}
 
 ---
@@ -8,10 +8,10 @@
 ## Rules
 
 1. **Only tags from the lists below are allowed.** Do not invent new tags.
-2. **Every page carries one type tag, first** in its `tags:` array.
-3. **Add domain and entity tags** when the page is really about them.
-4. **To add a tag**: stop, name the gap, and ask the owner. An approved tag is added here and to the log below.
-5. **No person names, tool names or one-off specifics** as tags — those belong in the text.
+2. **Every knowledge file must carry at least one type tag, first** in its `tags:` array.
+3. **Multiple tags are encouraged** when content genuinely spans domains or entities.
+4. **To add a new tag**: stop, note the gap, and ask {{vault.owner}} before using it. Approved tags are added here and logged below.
+5. **No person names, tool names or one-off specifics** as tags — those belong in the body or `TERMS_TAXONOMY.md`.
 
 ---
 
@@ -21,24 +21,25 @@
 
 | Tag | Use when |
 |-----|----------|
-| `meeting` | A meeting, call, sync, standup, demo, workshop, interview |
-| `concept` | A framework, proposal, model, idea not yet carried out |
-| `reference` | A guide, profile, style or how-to you come back to |
-| `analysis` | Research, comparison, evaluation, a data-backed deep dive |
-| `client` | A client or organisation: engagement, account, opportunity |
-| `media` | An article, talk, interview, post or publication |
-| `task` | An open task, commitment or follow-up list |
+| `meeting` | A meeting, call, sync, standup, demo, workshop or interview note |
+| `concept` | A compiled topic page, strategic framework, proposal or model |
+| `reference` | A guide, profile, style doc or reference you return to repeatedly |
+| `analysis` | Research, comparison, evaluation or data-backed deep dive |
+| `client` | A client or partner organisation: account overview, engagement, pitch |
+| `person` | A person page: role, context, collaboration history |
+| `media` | An article, talk, interview, podcast comment or public post |
+| `task` | A standalone commitment, milestone or follow-up checklist |
 
 ### Domain — what is it about?
 
-_Add the areas you work in, for example `strategy`, `engineering`, `sales`, `hiring`._
+_Add the domains you work in as they recur across notes (for example `strategy`, `architecture`, `product`, `delivery`, `operations`, `hiring`)._
 
 | Tag | Use when |
 |-----|----------|
 
 ### Entity — which client, organisation or product?
 
-_Add one tag per client or product you write about often._
+_Add one tag per recurring client, partner or flagship initiative when needed._
 
 | Tag | Use when |
 |-----|----------|
@@ -48,7 +49,7 @@ _Add one tag per client or product you write about often._
 ## Complete Allowed List
 
 ```
-meeting, concept, reference, analysis, client, media, task
+meeting, concept, reference, analysis, client, person, media, task
 ```
 
 ---
@@ -57,4 +58,4 @@ meeting, concept, reference, analysis, client, media, task
 
 | Date | Change | Approved by |
 |------|--------|-------------|
-| {{vault.date}} | Starter type tags | {{vault.owner}} |
+| {{vault.date}} | Starter type tag vocabulary initialized | {{vault.owner}} |

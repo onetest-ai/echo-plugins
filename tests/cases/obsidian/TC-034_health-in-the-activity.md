@@ -3,7 +3,7 @@ id: TC-034
 title: Health shows the code checks' findings by group and kind with #17's score, trend and filters; a finding's fix as a diff, Fix and Fix all written only as shown, each in one commit; Ignore
 priority: high
 type: functional
-requirements: [F-OB-35, F-OB-54, F-OB-55, F-OB-56]
+requirements: [F-OB-35, F-OB-54, F-OB-55, F-OB-56, F-OB-75, F-OB-77]
 module: obsidian
 run: agent
 platform: any
@@ -37,4 +37,6 @@ tags: [obsidian, knowledge, window, health]
 | 10 | *Tags not in the taxonomy* → *Ignore* | "Ignored: it no longer counts. Show ignored lists it."; the tab's number goes; *Show ignored (1)* lists it with *List again* |
 | 11 | `obs health '{"id":"acme-twin"}'` | The same findings and score; `score.code_only` true; `history` one point for today with its categories |
 | 12 | `git -C "$T" status --porcelain` | Nothing: Health changed only what was fixed, and committed it |
+| 12a | Your twin (`my-twin`; on an environment without it: `mkdir "$VAULTS/my-twin"`, `ECHOCTL_PICK_FOLDER="$VAULTS/my-twin" obs new_vault '{"name":"My twin","git":true,"minutes":"ask"}'`): `obs kb_index '{"id":"my-twin"}'` twice; `obs health '{"id":"my-twin"}'`; `obs checks '{"id":"my-twin"}'`; `#settings/obsidian:main` | `kb_index` writes what changed of `knowledge/INDEX.md`, `<folder>/INDEX.md`, `knowledge/LOG.md` and `knowledge/registers/{DECISIONS,OPEN_QUESTIONS}.md` (none when every save rebuilt them), the second `[]` and "skipped: nothing written"; `health` `twin_v2: true`, `Index` `20/20`, its generated and reference files (every `INDEX.md`, `GUIDE.md`, `LOG.md`, `registers/`, `templates/`) not in `pages_in_scope`; Settings → Vaults shows a `Health <score>` pill for each vault |
+| 12b | acme-twin isn't your twin: `obs checks '{"id":"acme-twin"}'` (its `pages_in_scope`); `printf -- '---\ntitle: Topics\ndate: 2026-11-01\ntags: [concept]\n---\n# Topics\n\nSee [[rollout]].\n' > "$T/knowledge/topics/index.md"`; `obs checks` and `obs health` again; `rm "$T/knowledge/topics/index.md"` | One more page in scope (an ordinary vault's `index.md` is a page, as in 1.2) and the finding "Topics isn't in CATALOG.md"; after `rm`, the count as before and `git -C "$T" status --porcelain` empty |
 | 13 | The page's console | No error from the plugin |

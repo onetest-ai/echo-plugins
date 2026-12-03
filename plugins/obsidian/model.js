@@ -56,7 +56,7 @@ function knTabLabel(label, needs) {
 // ── kn-switcher: what the header's switcher lists ──
 function knSwitcherEntries(vaults, recallOn, pluginTabs) {
   const out = [{ kind: 'head', label: 'Your vaults' }]
-  for (const v of vaults) out.push({ kind: 'vault', id: v.id, name: v.name, pages: v.pages, star: !!(v.minutes && v.minutes.mode === 'auto'), available: v.available !== false })
+  for (const v of vaults) out.push({ kind: 'vault', id: v.id, name: v.name, pages: v.pages, healthScore: typeof v.health_score === 'number' ? v.health_score : null, star: !!(v.minutes && v.minutes.mode === 'auto'), available: v.available !== false })
   out.push({ kind: 'connect', label: 'Connect a folder…' }, { kind: 'new', label: 'Start a new vault…' })
   if (recallOn) out.push({ kind: 'sep' }, { kind: 'head', label: 'Echo' }, { kind: 'recall', label: 'Intake' })
   if (pluginTabs.length) {
@@ -68,11 +68,13 @@ function knSwitcherEntries(vaults, recallOn, pluginTabs) {
 // end of the kn-switcher block
 
 // ── kn-chip: a call's Knowledge chip (`call.knowledge` from /api/call) ──
-function knChipState(k) {
+function knChipState(k, opts) {
   if (!k) return { state: 'none' }
+  const beforeMinutes = !!(opts && opts.beforeMinutes)
   const rec = k.record || {}
   const saved = rec.saved || []
-  const byId = (id) => (k.vaults || []).find((v) => v.id === id)
+  const vs = k.vaults || []
+  const byId = (id) => vs.find((v) => v.id === id)
   if (k.failure) return { state: 'failed', label: `Couldn't save to ${k.failure.name}`, vault: k.failure.vault, error: k.failure.error }
   const stale = (k.stale || [])[0]
   if (stale && byId(stale)) return { state: 'stale', label: `Update in ${byId(stale).name}`, vault: stale }
@@ -84,9 +86,20 @@ function knChipState(k) {
     if (!v) return { state: 'removed', label: 'Saved to a vault since removed', vault: e.vault }
     return { state: 'saved', label: `In ${v.name}`, vault: e.vault, path: e.path, more: saved.length - 1 }
   }
+  const q = k.queued
+  if (q && (q.mode === 'skip' || (!q.vaultId && (!q.vaultIds || !q.vaultIds.length)))) {
+    return { state: 'off', label: 'Not saved to Knowledge' }
+  }
+  if (q && (q.vaultId || (q.vaultIds && q.vaultIds.length))) {
+    const ids = q.vaultIds && q.vaultIds.length ? q.vaultIds : [q.vaultId]
+    const names = ids.map((id) => (byId(id) || { name: id }).name).join(', ')
+    const withTr = !!(q.transcriptMode && q.transcriptMode !== 'none')
+    return { state: 'queued', label: `Will add to ${names}${withTr ? ' (+ transcript)' : ''}`, names, transcript: withTr, vault: ids[0] }
+  }
   if (rec.choice === 'none') return { state: 'off', label: 'Not saved to Knowledge' }
   const t = k.targets || []
-  if (t.length) return { state: 'will', label: `Minutes → ${t.map((v) => v.name).join(', ')}`, vault: t[0].id }
+  if (t.length) return { state: 'will', label: `${beforeMinutes ? 'Auto' : 'Minutes'} → ${t.map((v) => v.name).join(', ')}`, vault: t[0].id }
+  if (vs.some((v) => v.available !== false)) return { state: 'pick', label: 'Send to Knowledge…' }
   return { state: 'none' }
 }
 // end of the kn-chip block
@@ -433,12 +446,16 @@ const knS = (n, one, many) => (n === 1 ? one : many)
 const KN_HEALTH_KINDS = {
   not_in_index: ['Not in the index', (n) => `${n} ${knS(n, 'page isn\'t', 'pages aren\'t')} in the index`, (n) => `Add ${n} ${knS(n, 'row', 'rows')} to the index`],
   broken: ['Broken links', (n) => `${n} ${knS(n, 'link leads', 'links lead')} to no page`, (n) => `Fix ${n} broken ${knS(n, 'link', 'links')}`],
+  topic_behind: ['Topics behind newer notes', (n) => `${n} ${knS(n, 'topic page is', 'topic pages are')} behind newer notes`],
+  missing_raw: ['Missing raw sources', (n) => `${n} ${knS(n, 'page names', 'pages name')} a missing raw source`],
   isolated: ['Pages with no links', (n) => `${n} ${knS(n, 'page has', 'pages have')} no links`],
   no_props: ['Without properties', (n) => `${n} ${knS(n, 'page has', 'pages have')} no properties`, (n) => `Add properties to ${n} ${knS(n, 'page', 'pages')}`],
   unknown_tag: ['Tags not in the taxonomy', (n) => `${n} ${knS(n, 'tag isn\'t', 'tags aren\'t')} in the taxonomy`],
   meeting_tag_missing: ['The meeting tag', () => 'The taxonomy doesn\'t allow the meeting tag'],
   dead_row: ['Index rows to missing pages', (n) => `${n} index ${knS(n, 'row leads', 'rows lead')} to no page`, (n) => `Fix ${n} index ${knS(n, 'row', 'rows')}`],
   usual_prop: ['Missing a usual property', (n) => `${n} usual ${knS(n, 'property is', 'properties are')} missing`],
+  summary_too_long: ['Long summaries', (n) => `${n} ${knS(n, 'summary exceeds', 'summaries exceed')} 220 characters`],
+  topic_candidate: ['Recurring terms without a topic', (n) => `${n} recurring ${knS(n, 'term has', 'terms have')} no topic page`],
   duplicate_title: ['Pages that share a title', (n) => `${n} ${knS(n, 'title is', 'titles are')} on more than one page`],
   oversized_index: ['An oversized index', () => 'The index is too big to read first'],
   // The AI checks' (K16-05): never a Fix all — an AI fix is made one by one.
@@ -886,12 +903,13 @@ const KN_CLICK_GONE = /only on your click/
  *  in before the old one comes out, right after it (still the click's). Echo refusing for a click gone stale: the name
  *  stays reserved and the error says click again (`again`). The host failing to record it after Echo wrote it: the
  *  record tried twice, else the skill taken out again before the name is released. → {name, old}; throws. */
-async function knTwinInstall({ claude, call, vault, name, text, old = null, reservedAt = null, now = Date.now() }) {
-  if (!(reservedAt && now - reservedAt < 90 * 1000)) await call('twin', { id: vault, op: 'reserve', name })
+async function knTwinInstall({ claude, call, vault, skill = 'twin', name, text, old = null, reservedAt = null, now = Date.now() }) {
+  const skArg = skill && skill !== 'twin' ? { skill } : {}
+  if (!(reservedAt && now - reservedAt < 90 * 1000)) await call('twin', { id: vault, op: 'reserve', name, ...skArg })
   try { await claude.installSkill(name, text) } catch (e) {
     const m = String((e && e.message) || e)
     if (KN_CLICK_GONE.test(m)) { const x = new Error(`Knowledge kept /${name} for you — click Install again`); x.again = true; throw x }
-    try { await call('twin', { id: vault, op: 'release', name }) } catch { /* it lapses by itself */ }
+    try { await call('twin', { id: vault, op: 'release', name, ...skArg }) } catch { /* it lapses by itself */ }
     throw e
   }
   let oldOut = null
@@ -902,10 +920,10 @@ async function knTwinInstall({ claude, call, vault, name, text, old = null, rese
     }
   }
   for (let k = 0; ; k++) {
-    try { await call('twin', { id: vault, op: 'installed', name }); break } catch (e) {
+    try { await call('twin', { id: vault, op: 'installed', name, ...skArg }); break } catch (e) {
       if (k < 1) continue
       try { await claude.removeSkill(name) } catch { /* the click may be gone: Echo's own record still names Knowledge */ }
-      try { await call('twin', { id: vault, op: 'release', name }) } catch { /* lapses */ }
+      try { await call('twin', { id: vault, op: 'release', name, ...skArg }) } catch { /* lapses */ }
       throw e
     }
   }
@@ -913,10 +931,11 @@ async function knTwinInstall({ claude, call, vault, name, text, old = null, rese
 }
 /** Take `/name` out of the user's Claude Code and forget it for `vault`; one Echo no longer has as this plugin's is
  *  forgotten too (`gone`). Throws on any other refusal. */
-async function knTwinRemove({ claude, call, vault, name }) {
+async function knTwinRemove({ claude, call, vault, skill = 'twin', name }) {
+  const skArg = skill && skill !== 'twin' ? { skill } : {}
   let gone = false
   try { await claude.removeSkill(name) } catch (e) { if (!KN_SKILL_GONE.test(String((e && e.message) || e))) throw e; gone = true }
-  await call('twin', { id: vault, op: 'removed', name })
+  await call('twin', { id: vault, op: 'removed', name, ...skArg })
   return { gone }
 }
 

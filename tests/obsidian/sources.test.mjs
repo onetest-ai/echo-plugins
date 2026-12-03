@@ -57,7 +57,7 @@ test('files picked in the system\'s picker when none were handed over (a dropped
 
 test('a call becomes a source: Echo\'s minutes, the transcript and chat only when asked; another profile only "anyway"', async () => {
   const c = '2026-11-05_090012-weekly-sync'
-  const w = world({ calls: [call(c, 'Weekly delivery sync', { transcript: '# Transcript\n\n- **Dana Reyes**: The budget stays between us.\n', chat: [{ at: '2026-11-05T09:10:00+02:00', from: 'Sam Rivera', text: 'Slides are in the channel.', files: [] }] }), call('2026-11-06_100000-pricing', 'Pricing review', { profile: 'client-x', notes: '# Pricing review\n\n- Per seat.\n' })] })
+  const w = world({ twin1: true, calls: [call(c, 'Weekly delivery sync', { transcript: '# Transcript\n\n- **Dana Reyes**: The budget stays between us.\n', chat: [{ at: '2026-11-05T09:10:00+02:00', from: 'Sam Rivera', text: 'Slides are in the channel.', files: [] }] }), call('2026-11-06_100000-pricing', 'Pricing review', { profile: 'client-x', notes: '# Pricing review\n\n- Per seat.\n' })] })
   const v = await w.vault('Twin', { minutes: 'off' })
   const note = (await w.ctx.run('save_minutes', { call: c, vault: v.id })).path
   const a = await w.ctx.run('add_source', { vault: v.id, kind: 'call', call: c })
@@ -272,15 +272,15 @@ test('a source is committed alone; with commits off, written and not committed',
   const v = await w.vault('My twin', { git: true, minutes: 'off' })
   assert.equal(v.git, 'committed')
   write(v.root, 'knowledge/profile/DIGITAL_PROFILE.md', '# my unfinished edit\n')
-  write(w.base, 'Acme RFP.pdf', '%PDF made up')
-  const a = (await w.ctx.run('add_source', { vault: v.id, kind: 'file' }, { files: [w.ctx.handle(npath.join(w.base, 'Acme RFP.pdf'))] })).added[0]
+  write(w.base, 'Acme RFP.txt', 'RFP text made up\n')
+  const a = (await w.ctx.run('add_source', { vault: v.id, kind: 'file' }, { files: [w.ctx.handle(npath.join(w.base, 'Acme RFP.txt'))] })).added[0]
   assert.match(a.committed, /^[0-9a-f]{40}$/)
-  assert.deepEqual(gitOut(v.root, 'show', '--name-only', '--format=%s', 'HEAD').split('\n').filter(Boolean), ['Add source: Acme RFP.pdf', 'raw_inbox/Acme RFP.pdf'])
+  assert.deepEqual(gitOut(v.root, 'show', '--name-only', '--format=%s', 'HEAD').split('\n').filter(Boolean), ['Add source: Acme RFP.txt', 'raw_inbox/Acme RFP.txt'])
   assert.ok(gitOut(v.root, 'status', '--porcelain').includes(' M knowledge/profile/DIGITAL_PROFILE.md'))
   const head = gitOut(v.root, 'rev-parse', 'HEAD')
   await w.ctx.run('set', { id: v.id, key: 'commit', value: 'off' })
-  const b = (await w.ctx.run('add_source', { vault: v.id, kind: 'file' }, { files: [w.ctx.handle(npath.join(w.base, 'Acme RFP.pdf'))] })).added[0]
-  assert.deepEqual([b.path, b.committed], ['raw_inbox/Acme RFP (2).pdf', 'off'])
+  const b = (await w.ctx.run('add_source', { vault: v.id, kind: 'file' }, { files: [w.ctx.handle(npath.join(w.base, 'Acme RFP.txt'))] })).added[0]
+  assert.deepEqual([b.path, b.committed], ['raw_inbox/Acme RFP (2).txt', 'off'])
   assert.equal(gitOut(v.root, 'rev-parse', 'HEAD'), head)
 })
 
@@ -315,23 +315,69 @@ test('a call queued by the event is written only when the batch is prepared, in 
 
 // ── the twin preset (starter.rs) ──
 
-/** #677's `starter::FILES`: the 23 files of the preset, and the people folder's README of Knowledge 1.1 (person pages). */
-const FILES_677 = ['knowledge/people/README.md', '.claude/skills/process-inbox/SKILL.md', '.claude/skills/twin/SKILL.md', 'AGENTS.md', 'CLAUDE.md', 'README.md', 'gitignore', 'knowledge/.obsidian/app.json', 'knowledge/.obsidian/templates.json', 'knowledge/CATALOG.md', 'knowledge/TAG_TAXONOMY.md', 'knowledge/TERMS_TAXONOMY.md', 'knowledge/action-items/README.md', 'knowledge/activities/README.md', 'knowledge/clients/README.md', 'knowledge/media/README.md', 'knowledge/notes/README.md', 'knowledge/profile/DIGITAL_PROFILE.md', 'knowledge/profile/README.md', 'knowledge/templates/meeting-note.md', 'knowledge/templates/page.md', 'knowledge/topics/README.md', 'log.md', 'raw_inbox/README.md']
+/** Compiled Twin v2 (`twin@2`): the 32 files shipped in `starter/twin/`. */
+const FILES_TWIN_V2 = [
+  '.claude/skills/kb-health/SKILL.md',
+  '.claude/skills/kb-health/new-topic-page.md',
+  '.claude/skills/process-inbox/SKILL.md',
+  '.claude/skills/process-inbox/meeting-note-writer.md',
+  '.claude/skills/process-inbox/topic-compiler.md',
+  '.claude/skills/twin-capture/SKILL.md',
+  '.claude/skills/twin/SKILL.md',
+  'AGENTS.md',
+  'CLAUDE.md',
+  'README.md',
+  'gitignore',
+  'knowledge/.obsidian/app.json',
+  'knowledge/.obsidian/templates.json',
+  'knowledge/GUIDE.md',
+  'knowledge/INDEX.md',
+  'knowledge/LOG.md',
+  'knowledge/TAG_TAXONOMY.md',
+  'knowledge/TERMS_TAXONOMY.md',
+  'knowledge/activities/INDEX.md',
+  'knowledge/clients/INDEX.md',
+  'knowledge/media/INDEX.md',
+  'knowledge/notes/INDEX.md',
+  'knowledge/people/INDEX.md',
+  'knowledge/profile/DIGITAL_PROFILE.md',
+  'knowledge/profile/INDEX.md',
+  'knowledge/registers/DECISIONS.md',
+  'knowledge/registers/OPEN_QUESTIONS.md',
+  'knowledge/templates/meeting-note.md',
+  'knowledge/templates/page.md',
+  'knowledge/templates/topic-page.md',
+  'knowledge/topics/INDEX.md',
+  'raw_inbox/README.md',
+]
 
-test('the shipped preset is #677\'s 23 files and people/README.md, read through ctx.package', async () => {
-  assert.deepEqual(files(npath.join(PKG, 'starter/twin')), [...FILES_677].sort())
+test('the shipped preset is Compiled Twin v2 (32 files), read through ctx.package', async () => {
+  assert.deepEqual(files(npath.join(PKG, 'starter/twin')), [...FILES_TWIN_V2].sort())
   const w = world()
-  assert.deepEqual((await w.ctx.run('starter_files')).slice().sort(), [...FILES_677].sort())
+  assert.deepEqual((await w.ctx.run('starter_files')).slice().sort(), [...FILES_TWIN_V2].sort())
 })
 
-test('a new vault has the preset\'s files, filled in, all 24: its skills and .gitignore (Echo #776), Obsidian\'s settings for knowledge/ (#781)', async () => {
+test('a new vault has the preset\'s files, filled in, all 32: its skills and .gitignore (Echo #776), Obsidian\'s settings for knowledge/ (#781)', async () => {
   const w = world({ me: { name: 'Sam Rivera', email: 'sam@acme.example' } })
   const v = await w.vault('My twin', { minutes: 'auto' })
   const got = files(v.root)
-  assert.deepEqual(got, FILES_677.map((p) => (p === 'gitignore' ? '.gitignore' : p)).sort())
-  assert.equal(got.length, 24)
+  assert.deepEqual(got, FILES_TWIN_V2.map((p) => (p === 'gitignore' ? '.gitignore' : p)).sort())
+  assert.equal(got.length, 32)
   assert.deepEqual(v.left_out, [])
-  assert.deepEqual(v.skills, { where: 'vault', in_vault: ['.claude/skills/process-inbox/SKILL.md', '.claude/skills/twin/SKILL.md'], offer: null, why: null })
+  assert.deepEqual(v.skills, {
+    where: 'vault',
+    in_vault: [
+      '.claude/skills/kb-health/SKILL.md',
+      '.claude/skills/kb-health/new-topic-page.md',
+      '.claude/skills/process-inbox/SKILL.md',
+      '.claude/skills/process-inbox/meeting-note-writer.md',
+      '.claude/skills/process-inbox/topic-compiler.md',
+      '.claude/skills/twin-capture/SKILL.md',
+      '.claude/skills/twin/SKILL.md',
+    ],
+    offer: null,
+    why: null,
+  })
   assert.equal(read(v.root, '.claude/skills/twin/SKILL.md'), read(PKG, 'starter/twin/.claude/skills/twin/SKILL.md'), 'a skill as the package ships it')
   assert.ok(read(v.root, '.gitignore').includes('.staging/'))
   assert.equal(JSON.parse(read(v.root, 'knowledge/.obsidian/app.json')).useMarkdownLinks, true)
@@ -340,19 +386,31 @@ test('a new vault has the preset\'s files, filled in, all 24: its skills and .gi
   assert.ok(read(v.root, 'README.md').startsWith('# My twin\n'))
   assert.ok(read(v.root, 'knowledge/profile/DIGITAL_PROFILE.md').includes('**Name:** Sam Rivera'))
   const rec = JSON.parse(w.ctx.files['vaults.json']).find((x) => x.id === v.id)
-  assert.deepEqual([rec.template, rec.commit, rec.minutes.mode], ['twin@1', false, 'auto'])
+  assert.deepEqual([rec.template, rec.commit, rec.minutes.mode], ['twin@2', false, 'auto'])
   const acts = activityRecent(w.ctx.files[`vaults/${v.id}/activity.jsonl`])
-  assert.deepEqual(acts.map((a) => [a.by, a.kind, a.path, a.ref, a.commit]), [['starter', 'new', '', 'twin@1', null]])
+  assert.deepEqual(acts.map((a) => [a.by, a.kind, a.path, a.ref, a.commit]), [['starter', 'new', '', 'twin@2', null]])
   assert.equal(acts[0].plus, got.reduce((n, p) => n + read(v.root, p).split('\n').filter((_, i, a) => i < a.length - 1 || a[i] !== '').length, 0))
   // What Echo finds of it.
-  assert.deepEqual([rec.detected.pages, rec.detected.index, rec.detected.notes, rec.detected.templates, rec.detected.log, rec.detected.sources], ['knowledge', 'knowledge/CATALOG.md', 'knowledge/notes', 'knowledge/templates', 'log.md', 'raw_inbox'])
+  assert.deepEqual([rec.detected.pages, rec.detected.index, rec.detected.notes, rec.detected.templates, rec.detected.log, rec.detected.sources], ['knowledge', 'knowledge/INDEX.md', 'knowledge/notes', 'knowledge/templates', 'knowledge/LOG.md', 'raw_inbox'])
 })
 
-test('the owner defaults to "me"; skills set to global: process-inbox in the vault, the twin offered for the user\'s own Claude Code, not written', async () => {
+test('the owner defaults to "me"; skills set to global: process-inbox, kb-health and twin-capture in the vault, the twin offered for the user\'s own Claude Code, not written', async () => {
   const w = world({ settings: { skills: 'global' } })
   const v = await w.vault('Mine')
   assert.ok(read(v.root, 'knowledge/profile/DIGITAL_PROFILE.md').includes('**Name:** me'))
-  assert.deepEqual(v.skills, { where: 'global', in_vault: ['.claude/skills/process-inbox/SKILL.md'], offer: 'twin', why: null })
+  assert.deepEqual(v.skills, {
+    where: 'global',
+    in_vault: [
+      '.claude/skills/kb-health/SKILL.md',
+      '.claude/skills/kb-health/new-topic-page.md',
+      '.claude/skills/process-inbox/SKILL.md',
+      '.claude/skills/process-inbox/meeting-note-writer.md',
+      '.claude/skills/process-inbox/topic-compiler.md',
+      '.claude/skills/twin-capture/SKILL.md',
+    ],
+    offer: 'twin',
+    why: null,
+  })
   assert.ok(!exists(v.root, '.claude/skills/twin/SKILL.md'), 'the host half never writes the user\'s Claude Code; the window half installs it on a click')
   const st = await w.ctx.run('vault_settings', { id: v.id })
   assert.deepEqual([st.has_twin, st.twin_made, st.global_twin], [false, true, null])
@@ -449,7 +507,7 @@ test('the twin sheets: the skill\'s text for every session, its paths absolute a
   assert.equal(t.own, true, 'the vault\'s own: the preset wrote it (Echo #776)')
   assert.ok(t.text.startsWith('---\nname: my-twin\n') && t.text.includes(`\n---\n\n<!-- Echo's copy of the twin skill of the vault “My twin” (${v.id}), added from Knowledge. -->\n`), t.text.slice(0, 300))
   assert.equal(skillMdProblem(t.text), null, 'Echo\'s installSkill takes it')
-  assert.ok(t.text.includes(`\`${v.root}/knowledge/CATALOG.md\``), 'paths are absolute')
+  assert.ok(t.text.includes(`\`${v.root}/knowledge/INDEX.md\``), 'paths are absolute')
   await assert.rejects(w.ctx.run('twin', { id: v.id, op: 'add' }), /already has a twin skill/)
   nfs.rmSync(npath.join(v.root, '.claude/skills/twin'), { recursive: true })
   assert.deepEqual(await w.ctx.run('twin', { id: v.id, op: 'add' }), { path: '.claude/skills/twin/SKILL.md' })

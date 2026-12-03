@@ -35,16 +35,24 @@ export async function apply(ctx) {
   const calls = new Map()
   let callNow = null
   const withK = (c) => (c ? { ...c, knowledge: calls.get(c.name) || null } : null)
-  const asking = new Set()
-  const refreshCall = async (c = callNow) => {
-    if (!c || asking.has(c.name)) return
-    asking.add(c.name)
-    try {
-      const k = await ctx.call('call_knowledge', { call: c })
-      const was = JSON.stringify(calls.get(c.name) || null)
-      calls.set(c.name, k)
-      if (JSON.stringify(k) !== was) ctx.render()
-    } catch { /* the chip waits for the next draw */ } finally { asking.delete(c.name) }
+  const asking = new Map()
+  const refreshCall = async (c = callNow, opts = {}) => {
+    if (!c) return
+    const forceCall = !!(opts && opts.force)
+    if (asking.has(c.name)) {
+      if (!forceCall) return asking.get(c.name)
+      try { await asking.get(c.name) } catch { /* ignore */ }
+    }
+    const p = (async () => {
+      try {
+        const k = await ctx.call('call_knowledge', { call: c })
+        const was = JSON.stringify(calls.get(c.name) || null)
+        calls.set(c.name, k)
+        if (JSON.stringify(k) !== was) ctx.render()
+      } catch { /* the chip waits for the next draw */ } finally { asking.delete(c.name) }
+    })()
+    asking.set(c.name, p)
+    return p
   }
 
   // ── the activity's redraws: Echo leaves its box as it is while the user types in it (`editing()`); a redraw the view
@@ -65,11 +73,12 @@ export async function apply(ctx) {
   // folder picked for it given back).
   function syncSheet() {
     if (!view) return
-    const kind = view.sheetKind(), asking = view.asking()
-    if (!shown() && kind && kind !== 'save') view.closeSheet()
-    if (!shown() && (view.sheetKind() === 'save' || asking)) {
+    const kind = view.sheetKind(), askingNow = view.asking()
+    if (!shown() && kind && kind !== 'save' && kind !== 'queue') view.closeSheet()
+    const openKind = view.sheetKind()
+    if (!shown() && (openKind === 'save' || openKind === 'queue' || askingNow)) {
       const html = view.overlay(true)
-      const label = asking ? 'Knowledge asks first' : 'Save the minutes to Knowledge'
+      const label = askingNow ? 'Knowledge asks first' : openKind === 'queue' ? 'Send to Knowledge when minutes are ready' : 'Save the minutes to Knowledge'
       const close = () => { sheetBox = null; if (view.asking()) view.closeAsking(); else view.closeSheet(); ctx.render() }
       if (!sheetBox || !sheetBox.isConnected) sheetBox = ctx.ui.sheet(html, { label, onClose: close })
       else ctx.ui.patch(sheetBox, html)
@@ -128,7 +137,7 @@ export async function apply(ctx) {
   const view = await createKnowledge(ctx, {
     render: redraw,
     call: () => (ctx.where().view === 'calls' ? withK(callNow) : null),
-    refreshCall: () => refreshCall(),
+    refreshCall: () => refreshCall(callNow, { force: true }),
     about: aboutHtml,
     aboutAfter,
   })

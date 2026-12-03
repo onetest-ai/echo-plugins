@@ -66,34 +66,32 @@ reading commands but `rename_plan` are there too, also in a run that only reads.
 
 ## Calls and sources
 
-- Echo saves a call's minutes into its vault by itself (the thread's, else the client's, else the default vault, when
-  that vault's minutes are Auto); notes it wrote say `origin: echo` and `echo_call:`. Don't write minutes into a vault
-  yourself: when the user asks, `echoctl plugin call obsidian save_minutes '{"call":"<call folder>"}'` (it writes, so
-  it asks first); `route {"call"}` says where a call would go and why.
-- Echo keeps a page for each of the user's people (`people/<Name>.md` in the pages folder, `origin: echo` and
-  `echo: echo://person/…`): its properties `origin`, `echo`, `reports_to`, `reports` and `threads` are Echo's — never
-  change them; add what you know about the person to the rest of the page (other properties, the body), which is the
-  user's. Find a person's page by its `echo:` (`where {"vault","prop":"echo","value":"echo://person/<key>"}`), not by
-  its file name: the user may have renamed it. A page of the user's with a person's name and no `echo:` is theirs:
-  Echo adopts it only when the user clicks Update person pages. `people_sync '{"id":"<vault>"}'` brings them up to date (it writes, so
-  it asks first); don't create a person's page by hand where Echo keeps them.
-- A vault's sources folder (`raw_inbox/` and the like) holds what came in as it came: never edit or delete a source.
-  A web page there (`raw_inbox/web/`, `kind: web`, its `url`) was read once when the user added it, its pictures in the
-  folder of its name; never fetch it again to "refresh" it.
-- Tags: use the vault's tag taxonomy (its `TAG_TAXONOMY.md` or `tags.md`) when it has one; Echo's dictionary
-  (Settings → Vocabulary) names the user's clients, products and terms — prefer its name for a tag the taxonomy
-  allows. Echo turns tags into the dictionary's names in what it proposes from Ingest and the AI checks.
-- Turning sources into pages is the vault's own ingest skill, run by Echo on a copy of the vault when the user prepares
-  changes (the Knowledge activity's Ingest tab); every change waits for the user's review there. Health's AI checks
-  run only on the user's click. Neither starts while Echo records or transcribes a call (Echo tells the plugin), and
-  neither is yours to start: point the user to Ingest or Health.
+- Echo saves a call's minutes into its vault (`queue_call` pre-minutes choice, else thread → client → default from
+  `set_default_vault`, when Auto); notes say `origin: echo` and `echo_call:`. In the user's twin — the one vault set as
+  it (`vaults_summary`: `schema: "twin@2"`, `twinVaultId`), never one that only looks like a twin — `save_minutes` /
+  `save_call_smart` writes verbatim transcripts once to `raw_inbox/<teams|echo>/<date>-<slug>.<vtt|md>` with YAML `raw:`
+  links (no inline transcript), infers taxonomy tags + `related:` topics, and updates `INDEX.md`, `notes/INDEX.md`,
+  `LOG.md` and `registers/`. Don't write minutes yourself: use `save_minutes '{"call":"<folder>"}'` (asks first);
+  `route {"call"}` shows routing, and `vaults_summary '{}'` lists vaults and modes.
+- Echo keeps a page per person (`people/<Name>.md`, `origin: echo`, `echo: echo://person/…`): `origin`, `echo`,
+  `reports_to`, `reports` and `threads` are Echo's — never change them; add your notes to other properties or the body.
+  Find by `echo:` (`where {"vault","prop":"echo","value":"echo://person/<key>"}`), not file name. User pages without
+  `echo:` are adopted only on Update person pages (`people_sync '{"id":"<vault>"}'`, asks first); don't create person
+  pages by hand where Echo keeps them.
+- Sources (`raw_inbox/`) hold raw inputs as they came: never edit or delete them. Web sources (`raw_inbox/web/`,
+  `kind: web`) are fetched once when added; never re-fetch them.
+- Tags: obey the vault's `TAG_TAXONOMY.md` / `tags.md`; prefer Echo's dictionary (Settings → Vocabulary) names when the
+  taxonomy allows them.
+- Ingest runs the vault's ingest skill on a copy (Ingest tab) for user review; Health AI checks run only on user click.
+  Neither runs during call recording/transcription, and neither is yours to start: point the user to Ingest or Health.
 
 ## Where the user manages it
 
-- Connecting, reading again, correcting a vault's description, whom it is for, removing it, browsing its pages and
-  graph: the Knowledge activity (⌘K "Connect a folder…"), the vault's Settings tab.
-- Where a thread's or client's calls go: its Profile → Knowledge vault.
-- A vault's skills (`.claude/skills/`: `twin`, `process-inbox`): its Settings → Skills; `/twin` for every Claude Code
-  session is added there on the user's click (Install), never by you.
-- A web page as a source: Ingest → Add a source → A web page. Sites it reads without asking: Settings → Knowledge
-  (Sites Knowledge reads pages from, under the vaults).
+- Vaults, descriptions, scope, pages and graph: the Knowledge activity (⌘K "Connect a folder…"), Settings tab.
+- Which vault is their twin: Vault Settings → Structure → Your twin (`set '{"id","key":"twin","value":"on"}'` moves it
+  from the vault that was; set it only when the user asks).
+- Call routing & meeting settings: Thread/Client Profile → Knowledge vault; Vault Settings → Meeting notes &
+  transcripts; pre-minutes per-call picker: the call header's Knowledge chip (*Send to Knowledge…*).
+- Skills (`.claude/skills/`: `twin`, `twin-capture`, `kb-health`, `process-inbox`): Settings → Skills (global install
+  only on user click).
+- Web sources: Ingest → Add a source → A web page; allowed sites: Settings → Knowledge.

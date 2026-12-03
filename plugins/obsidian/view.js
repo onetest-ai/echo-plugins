@@ -6,6 +6,7 @@
 // vault's "What Claude knows" section in Settings, the call the window shows, a sheet over a call's page.
 
 export async function createKnowledge(ctx, hooks = {}) {
+  const HOST_APP = /connect/i.test(String((ctx.host && ctx.host.name) || '')) ? 'Connect' : 'Echo'
   const v1 = new URL(import.meta.url).search
   const { KN_BASE, knDecode, knParseRoute, knRouteOf, knCallsRule, knTabCounts, knTabLabel, knSwitcherEntries, knChipState, knBuildTree, knPagesEmpty, knFilterGraph, knGraphStart, knIsolatedCount, knForceSim, knLabelPlan, knGraphHits, knShortLabel, knKeepDraft, knRestoreDraft, knDropDraft, knLineDiff, knToolRows, KN_HEALTH_KINDS, knHealthList, knHealthSelect, knHealthTrend, knTrendPath, knFixAll, knFixSummary, knHealthLoad, knLintNotice, knVersus, knLintState, knHealthState, knSourceState, knSourceChip, knIngestQueue, knIngestWaiting, knRunLine, knRunView, knIngestReview, knWriteSummary, knAddState, knAddArgs, knFirstOpen, knTakesDrops, knDropNote, knRunOpen, knRunMayLoad, knRunTake, knWhen, knHomeCards, knHomeNews, knHomeRecord, knTwinInstall, knTwinRemove, knSaveVault, knNewPageFolder, knPagesNow, knPageEditing } = await import(`./model.js${v1}`)
   const { knRead, knAct, knConnectArgs, knUnpickOf } = await import(`./seam.js${v1}`)
@@ -54,8 +55,9 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (mview) { mview.destroy(); mview = null }
   })
 
+  let loadSeq = 0
   const st = () => {
-    if (!S.kn) S.kn = { data: null, vault: '', tab: 'home', path: '', tree: null, page: null, filter: 'all', q: '', hits: null, open: new Set(), rail: 'links', hist: null, ver: null, edit: null, graph: null, gopt: { hideIndex: true, isolated: true, tags: false, color: 'folder', depth: 0, sel: null, hidden: [] }, gq: '', settings: null, sheet: null, switcher: false, menu: null, busy: {}, error: null, chip: null, lastVault: null, ovr: {}, hl: null, hlKey: '', ing: null, ingRun: '', home: null, tabs: {} }
+    if (!S.kn) S.kn = { data: null, vault: '', tab: 'home', path: '', tree: null, page: null, filter: 'all', q: '', hits: null, open: new Set(), rail: 'links', hist: null, ver: null, edit: null, graph: null, gopt: { hideIndex: true, isolated: true, tags: false, color: 'folder', depth: 0, sel: null, hidden: [] }, gq: '', settings: null, sheet: null, switcher: false, menu: null, busy: {}, error: null, chip: null, lastVault: null, ovr: {}, hl: null, hlKey: '', health: null, ing: null, ingRun: '', home: null, tabs: {} }
     return S.kn
   }
   const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms))
@@ -137,10 +139,17 @@ export async function createKnowledge(ctx, hooks = {}) {
 
   async function load() {
     const s = st()
-    try { s.data = await get(knState()) } catch { return }
-    if (!s.vault && s.lastVault && vaults().some((v) => v.id === s.lastVault)) s.vault = s.lastVault
+    const hadVault = !!s.vault
+    const wantId = s.vault || s.lastVault || lastVaultStored() || ''
+    try { s.data = await get(wantId ? `api/kn?id=${enc(wantId)}` : 'api/kn') } catch { return }
+    if (wantId && vaults().some((v) => v.id === wantId)) s.gitFor = wantId
+    if (!s.vault && shown() && vaults().length) {
+      const pickId = (wantId && vaults().some((v) => v.id === wantId)) ? wantId : vaults()[0].id
+      s.vault = pickId
+      if (!hadVault) setTimeout(() => go(knRouteOf({ vault: pickId, tab: s.tab || 'home', path: here() }), { replace: true }))
+    }
     if (s.vault && !vault()) s.vault = ''
-    if (s.vault) await loadVault()
+    if (s.vault && shown()) await loadVault()
   }
   async function loadVault() {
     const s = st(), v = vault()
@@ -150,13 +159,17 @@ export async function createKnowledge(ctx, hooks = {}) {
     // Another vault shown: its git (the host reads git for the vault shown only).
     if (s.gitFor !== v.id) { s.gitFor = v.id; try { s.data = await get(knState()) } catch { /* app restarting */ } }
     if (v.available === false) return
-    // Health's number on its tab (Needs you), wherever the vault opens; the Health tab loads it with its view.
-    const h = hl(), want = knHealthLoad(h, { vault: v.id, tab: s.tab, picked: h.picked })
+    // Health's number on its tab (Needs you), wherever the vault opens; Home hydrates it from `/home`, and Health loads its view.
+    const h = hl()
+    const staleHl = !!(h.data && s.health && s.health.vault === v.id && (h.dataSeq || 0) < (s.health.dataSeq || 0))
+    const want = knHealthLoad(staleHl ? { ...h, data: null } : h, { vault: v.id, tab: s.tab, picked: h.picked })
     h.picked = false
-    if (want === 'count' && !h.loading) { h.loading = true; loadHealth({ detail: false }).then(() => { h.loading = false; render() }) }
-    // Ingest's number on its tab (changes waiting for review), wherever the vault opens; its tab loads it with its view.
+    const haveHomeHealth = !!(s.health && s.health.vault === v.id)
+    if (s.tab !== 'home' && want === 'count' && !haveHomeHealth && !h.loading) { h.loading = true; loadHealth({ detail: false }).then(() => { h.loading = false; render() }) }
+    // Ingest's number on its tab (changes waiting for review), wherever the vault opens; Home hydrates it from `/home`, and Ingest loads its view.
     const gi = ing()
-    if (s.tab !== 'ingest' && !gi.data && !gi.loading) { gi.loading = true; loadIngest().then(() => { gi.loading = false; render() }) }
+    const haveHomeIngest = !!(s.home && s.home.vault === v.id && s.home.data && s.home.data.coming_in)
+    if (s.tab !== 'home' && s.tab !== 'ingest' && !gi.data && !haveHomeIngest && !gi.loading) { gi.loading = true; loadIngest().then(() => { gi.loading = false; render() }) }
     if (s.tab === 'home') await loadHome()
     else if (s.tab === 'pages') {
       if (!s.tree || s.tree.vault !== v.id) await loadTree()
@@ -186,6 +199,10 @@ export async function createKnowledge(ctx, hooks = {}) {
       if (p.error) { s.page = { vault: v.id, path: s.path, error: p.error }; return }
       p.vault = v.id
       p.html = withExt(p.html)
+      if (p.path && p.path !== s.path) {
+        s.path = p.path
+        if (shown() && s.tab === 'pages') go(knRouteOf({ vault: v.id, tab: 'pages', path: p.path }), { replace: true })
+      }
       s.page = p
       if (s.rail === 'history') await loadHistory()
     } catch (e) { s.page = { vault: v.id, path: s.path, error: String(e.message || e) } }
@@ -216,14 +233,14 @@ export async function createKnowledge(ctx, hooks = {}) {
   /** Health's findings, score and history (`/health`, checked by code when asked), stamped with the vault's rev so the
    *  poll sees a change on disk; then the finding shown, with its fix. */
   async function loadHealth({ detail = true } = {}) {
-    const v = vault(), h = hl()
+    const v = vault(), h = hl(), seq = ++loadSeq
     let rev = null
     try { rev = (await get(`api/kn/${enc(v.id)}/rev`)).rev } catch { /* the app restarting */ }
     try {
       const d = await get(`api/kn/${enc(v.id)}/health`)
       if (hl() !== h) return
       if (d.error) { h.error = d.error; return }
-      Object.assign(h, { data: d, rev, at: Date.now(), error: null })
+      if (seq >= (h.dataSeq || 0)) Object.assign(h, { data: d, dataSeq: seq, rev, at: Date.now(), error: null })
     } catch (e) { h.error = String(e.message || e); return }
     if (detail) await loadFinding(true)
   }
@@ -251,19 +268,26 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (!v || v.available === false || !shown() || !s.vault) return
     // Ingest's sources and runs (an add or a run from the command line, a run ending while another tab shows): every 30 s.
     const gi = s.ing && s.ing.vault === v.id && s.ing.data ? s.ing : null
-    if (gi && ticks % 15 === 0 && !(gi.run && gi.run.polling)) { const was = JSON.stringify(gi.data); await loadIngest(); if (JSON.stringify(gi.data) !== was) render() }
+    if (ticks % 15 === 0 && s.tab !== 'home' && !(gi && gi.run && gi.run.polling)) {
+      const was = JSON.stringify([gi ? gi.data : null, countsNow()])
+      await loadIngest()
+      const nowGi = s.ing && s.ing.vault === v.id && s.ing.data ? s.ing.data : null
+      if (JSON.stringify([nowGi, countsNow()]) !== was) render()
+    }
     // Home: what came in, git's commits, a conversation — every 30 s while it shows; a change on disk at once (below).
     const hm0 = s.tab === 'home' && s.home && s.home.vault === v.id && s.home.data ? s.home : null
-    if (hm0 && ticks % 15 === 0) { const was = JSON.stringify(hm0.data); await loadHome(); if (JSON.stringify(hm0.data) !== was) render() }
+    if (hm0 && ticks % 15 === 0) { const was = JSON.stringify([hm0.data, countsNow()]); await loadHome(); if (JSON.stringify([hm0.data, countsNow()]) !== was) render() }
     let rev
     try { rev = (await get(`api/kn/${enc(v.id)}/rev`)).rev } catch { return }
     const h = s.hl && s.hl.vault === v.id && s.hl.data ? s.hl : null
-    const known = s.tree ? s.tree.rev : s.graph ? s.graph.rev : h ? h.rev : hm0 ? hm0.data.rev : null
+    const hs = s.health && s.health.vault === v.id ? s.health : null
+    const freshHealthRev = h && (!hs || (h.dataSeq || 0) >= (hs.dataSeq || 0)) ? h.rev : hs ? hs.rev : null
+    const known = s.tree ? s.tree.rev : s.graph ? s.graph.rev : hm0 ? hm0.data.rev : freshHealthRev
     if (!known || rev === known) return
     await loadTree()
     if (s.tab === 'home') await loadHome()
-    // Health's findings, its number on the tab and the diff shown follow the change.
-    if (h) await loadHealth({ detail: s.tab === 'health' })
+    // Health's findings, its number on the tab and the diff shown follow the change (Home got its summary from `loadHome`).
+    else if (h || hs) await loadHealth({ detail: s.tab === 'health' })
     if (s.edit) {
       // Editing: the file changed under the editor? Say so; never replace what is typed.
       try { const p = await get(`api/kn/${enc(v.id)}/page?path=${enc(s.edit.path)}`); if (p.base && p.base !== s.edit.base) s.edit.conflict = { base: p.base, text: p.text, mtime: p.mtime } } catch { /* gone */ }
@@ -276,7 +300,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   function routeTo(r) {
     const s = st()
     // Another vault: its Pages open on its own index (Home names no page, so the last vault's would stay otherwise).
-    if (r.vault !== s.vault) { s.page = null; s.tree = null; s.graph = null; s.settings = null; s.edit = null; s.hits = null; s.q = ''; s.gq = ''; s.gopt.hidden = []; s.path = ''; s.ver = null }
+    if (r.vault !== s.vault) { s.page = null; s.tree = null; s.graph = null; s.settings = null; s.edit = null; s.hits = null; s.q = ''; s.gq = ''; s.gopt.hidden = []; s.path = ''; s.ver = null; s.health = null }
     s.vault = r.vault || s.lastVault || (vaults()[0] || {}).id || ''
     s.tab = r.tab
     if (s.vault) s.tabs[s.vault] = r.tab
@@ -334,14 +358,22 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
 
   // ── the header: Knowledge, the switcher, the vault's place, actions ──
+  const vaultHealthScore = (v) => {
+    const s = st(), h = s.hl && s.hl.vault === v.id && s.hl.data && s.hl.data.score ? s.hl.data.score.total : null
+    if (typeof h === 'number') return h
+    const hm = s.home && s.home.vault === v.id && s.home.data && s.home.data.health ? s.home.data.health.score : null
+    if (typeof hm === 'number') return hm
+    return typeof v.health_score === 'number' ? v.health_score : null
+  }
+  const healthScorePill = (score) => (typeof score === 'number' ? `<span class="kn-hscore${score >= 90 ? ' ok' : score < 70 ? ' low' : ''}">Health ${nf(score)}</span>` : '')
   function switcherMenu() {
-    const e = knSwitcherEntries(vaults().map((x) => ({ ...x, pages: pagesNow(x) })), recallOn(), [])
+    const e = knSwitcherEntries(vaults().map((x) => ({ ...x, pages: pagesNow(x), health_score: vaultHealthScore(x) })), recallOn(), [])
     const s = st()
     const item = (x) => {
       switch (x.kind) {
         case 'head': return `<div class="kn-menu-h">${esc(x.label)}</div>`
         case 'sep': return '<div class="menu-sep" role="separator"></div>'
-        case 'vault': return `<button class="menu-item kn-mi${x.id === s.vault ? ' on' : ''}" role="menuitem" data-kn="vault" data-id="${esc(x.id)}"><span class="kn-gem sm">${IC.gem}</span><span class="grow">${esc(x.name)}</span><span class="kn-mi-r">${x.available ? `${x.pages == null ? '' : `${nf(x.pages)} pages`}${x.star ? ' · ★ minutes' : ''}` : 'folder not found'}</span></button>`
+        case 'vault': return `<button class="menu-item kn-mi${x.id === s.vault ? ' on' : ''}" role="menuitem" data-kn="vault" data-id="${esc(x.id)}"><span class="kn-gem sm">${IC.gem}</span><span class="grow">${esc(x.name)}</span>${x.available && x.healthScore != null ? healthScorePill(x.healthScore) : ''}<span class="kn-mi-r">${x.available ? `${x.pages == null ? '' : `${nf(x.pages)} pages`}${x.star ? ' · ★ minutes' : ''}` : 'folder not found'}</span></button>`
         case 'connect': return `<button class="menu-item kn-mi" role="menuitem" data-kn="connect">${IC.folder}<span class="grow">${esc(x.label)}</span></button>`
         case 'new': return `<button class="menu-item kn-mi" role="menuitem" data-kn="new">${IC.plus}<span class="grow">${esc(x.label)}</span></button>`
         case 'recall': return `<button class="menu-item kn-mi" role="menuitem" data-kn="recall">${IC.recall}<span class="grow">Intake</span><span class="kn-mi-r">mail and channels</span></button>`
@@ -369,11 +401,26 @@ export async function createKnowledge(ctx, hooks = {}) {
     const acts = v.available === false ? '' : `<button class="btn sm" data-kn="ask" title="Claude Code in this vault, in Echo's panel">${IC.ask} Ask the vault</button><button class="btn sm" data-kn="ing-add">${IC.tray} Add a source</button><button class="btn sm" data-kn="newpage">${IC.plus} New page</button><span class="kn-rel"><button class="icon-btn" data-kn="menu" data-menu="vault" aria-haspopup="menu" aria-expanded="${s.menu === 'vault'}" aria-label="More">${IC.more}</button>${menu}</span>`
     return `<header class="kn-head">${title()}${where}<span class="grow"></span>${acts}</header>`
   }
+  const countsNow = () => {
+    const s = st()
+    const h = s.hl && s.hl.vault === s.vault && s.hl.data ? s.hl : null
+    const gi = s.ing && s.ing.vault === s.vault && s.ing.data ? s.ing : null
+    const hm = s.home && s.home.vault === s.vault && s.home.data ? s.home : null
+    const hs = s.health && s.health.vault === s.vault ? s.health
+      : (hm && hm.data.health ? { ...hm.data.health, dataSeq: hm.dataSeq || 0 } : null)
+    const ingSeq = gi ? gi.dataSeq || 0 : -1
+    const hmSeq = hm && hm.data.coming_in ? hm.dataSeq || 0 : -1
+    const waiting = ingSeq >= 0 && ingSeq >= hmSeq ? knIngestWaiting(gi.data.runs)
+      : hmSeq >= 0 ? hm.data.coming_in.waiting || 0 : 0
+    const hlSeq = h ? h.dataSeq || 0 : -1
+    const hsSeq = hs ? hs.dataSeq || 0 : -1
+    const needs = hlSeq >= 0 && hlSeq >= hsSeq ? knHealthList(h.data.findings).needs
+      : hsSeq >= 0 ? hs.needs || 0 : 0
+    return { waiting, needs }
+  }
   function tabs() {
     const s = st()
-    const h = s.hl && s.hl.vault === s.vault && s.hl.data
-    const gi = s.ing && s.ing.vault === s.vault && s.ing.data
-    const n = knTabCounts({ waiting: gi ? knIngestWaiting(gi.runs) : 0, needs: h ? knHealthList(h.findings).needs : 0 })
+    const n = knTabCounts(countsNow())
     const t = (id, label, count, name) => `<button class="tab" role="tab" data-kn="tab" data-kn-tab="${id}" aria-selected="${s.tab === id}"${count ? ` aria-label="${esc(name)}" title="${esc(name)}"` : ''}>${label}${count ? `<span class="kn-cnt" aria-hidden="true">${nf(count)}</span>` : ''}</button>`
     return `<div class="kn-tabs"><div class="tabs" role="tablist">${t('home', 'Home')}${t('pages', 'Pages')}${t('graph', 'Graph')}${t('ingest', 'Ingest', n.ingest, `Ingest, ${n.ingest} to review`)}${t('health', 'Health', n.health, knTabLabel('Health', n.health))}${t('settings', 'Settings')}</div></div>`
   }
@@ -829,13 +876,37 @@ export async function createKnowledge(ctx, hooks = {}) {
       : row(label, `${value ? `<code>${esc(value)}</code>` : '<span class="set-sub">none found</span>'}${sub ? ` — ${sub}` : ''}${(v.overrides || {})[key] ? ' <span class="tag">changed by you</span>' : ''}`, `<button class="btn ghost sm" data-kn="ovr" data-key="${key}" data-value="${esc(value || '')}">Change</button>`)
     const nav = [['vs-about', 'What Claude knows'], ['vs-structure', 'Structure'], ['vs-minutes', 'Meeting minutes'], ['vs-people', 'People'], ['vs-ingest', 'Ingest'], ['vs-ask', 'Ask'], ['vs-schema', 'Schema & vocabulary'], ['vs-skills', 'Skills'], ['vs-git', 'Git & AI']]
     const m = v.minutes || {}
+    const isDef = !!((st().data && st().data.default === v.id) || v.is_default)
+    const trMode = v.transcript_mode || (v.twin_v2 ? 'raw_link' : (m.transcript ? 'inline' : 'none'))
+    const compTopics = v.compile_topics ? 'true' : 'false'
     const sel = (key, opts, val) => `<select class="set-in" data-kn-set="${key}" aria-label="${esc(key)}">${opts.map(([k, l]) => `<option value="${k}"${k === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`
     const past = x.past && x.past.count ? row(`Save past minutes <span class="tag">${x.past.count}</span>`, `Earlier calls that fit this rule and aren't saved here yet${x.past.first && x.past.first.length ? `: ${x.past.first.slice(0, 3).map((f) => esc(f.title)).join(', ')}${x.past.count > 3 ? '…' : ''}` : ''}. One note each${v.commit ? ', one commit' : ''}.`, `<button class="btn sm" data-kn="past"${s.busy.past ? ' disabled' : ''}>${s.busy.past ? 'Saving…' : `Save ${x.past.count}…`}</button>`) : ''
     const skills = (x.skills || []).filter((k) => k.kind !== 'agents')
     const agents = (x.skills || []).filter((k) => k.kind === 'agents')
     const skillRow = (k) => row(`${esc(k.name)} <span class="tag">${k.kind === 'command' ? '.claude/commands' : '.claude/skills'}</span>`, k.description ? `<span class="kn-clamp" title="${esc(k.description)}">${esc(k.description)}</span>` : 'no description', `<button class="btn sm" data-kn="run-skill" data-name="${esc(k.name)}" title="Claude Code opens in this vault; /${esc(k.name)} is copied to paste there">Run in Claude</button>${toPage(k.path) ? `<button class="btn ghost sm" data-kn="open-tab" data-path="${esc(toPage(k.path))}">Open</button>` : ''}`)
-    const twinRow = x.has_twin || x.global_twin || x.twin_made ? row(`Use /twin from any Claude Code session${x.global_twin ? ` <span class="tag ok">installed as /${esc(x.global_twin)}</span>` : ''}`, x.global_twin ? `In <code>~/.claude/skills/${esc(x.global_twin)}/</code> — your own Claude Code. Sessions on other AI profiles don't see it.` : `A copy of this vault's twin skill with its paths, in <code>~/.claude/skills/${esc(x.global_twin_name)}/</code> — shown first, yours to remove.`, x.global_twin ? `<button class="btn sm" data-kn="twin-global-ask">Update…</button><button class="btn ghost sm" data-kn="twin-remove">Remove</button>` : `<button class="btn sm" data-kn="twin-global-ask">Install…</button>`)
-      : row('twin <span class="tag acc">Echo starter</span>', 'Find, answer and remember — not in this vault. Adds <code>.claude/skills/twin/SKILL.md</code>; nothing else changes.', `<button class="btn sm" data-kn="twin-add"${s.busy.twin ? ' disabled' : ''}>Add…</button>`)
+    const starterBlurb = {
+      twin: 'Find, answer and remember — not in this vault. Adds <code>.claude/skills/twin/SKILL.md</code>; nothing else changes.',
+      'twin-capture': 'Save knowledge from any conversation with its raw source — not in this vault. Adds <code>.claude/skills/twin-capture/SKILL.md</code>; nothing else changes.',
+      'kb-health': 'Audit behind topic pages, topic candidates and contradictions — not in this vault. Adds <code>.claude/skills/kb-health/</code>; nothing else changes.',
+    }
+    const twinEntries = Array.isArray(x.twin_skills) && x.twin_skills.length
+      ? x.twin_skills
+      : [{ skill: 'twin', has_in_vault: !!x.has_twin, global_name: x.global_twin || null, default_global_name: x.global_twin_name || '' }]
+    const twinSkillRows = twinEntries.map((tk) => {
+      const sk = tk.skill
+      const gName = tk.global_name
+      const defName = tk.default_global_name || (sk === 'twin' ? x.global_twin_name : sk) || sk
+      const label = sk === 'twin' ? 'twin skill' : `${sk} skill`
+      const canGlobal = tk.has_in_vault || !!gName || (sk === 'twin' && !!x.twin_made)
+      return canGlobal
+        ? row(`Use /${esc(sk)} from any Claude Code session${gName ? ` <span class="tag ok">installed as /${esc(gName)}</span>` : ''}`, gName ? `In <code>~/.claude/skills/${esc(gName)}/</code> — your own Claude Code. Sessions on other AI profiles don't see it.` : `A copy of this vault's ${esc(label)} with its paths, in <code>~/.claude/skills/${esc(defName)}/</code> — shown first, yours to remove.`, gName ? `<button class="btn sm" data-kn="twin-global-ask" data-skill="${esc(sk)}">Update…</button><button class="btn ghost sm" data-kn="twin-remove" data-skill="${esc(sk)}">Remove</button>` : `<button class="btn sm" data-kn="twin-global-ask" data-skill="${esc(sk)}">Install…</button>`)
+        : row(`${esc(sk)} <span class="tag acc">Echo starter</span>`, starterBlurb[sk] || starterBlurb.twin, `<button class="btn sm" data-kn="twin-add" data-skill="${esc(sk)}"${s.busy.twin ? ' disabled' : ''}>Add…</button>`)
+    }).join('')
+    // Your twin: a setting of the vault (one vault at most), never guessed from its shape — offered when it looks like one.
+    const was = x.twin_now
+    const twinRow = x.twin
+      ? row('Your twin', 'Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here.', `<button class="sw on" role="switch" aria-checked="true" data-kn="twin-set" data-on="0" aria-label="Your twin"${s.busy.twinset ? ' disabled' : ''}></button>`, 'kn-set-twin')
+      : row('Your twin', `${x.looks_twin ? '<b>This vault is laid out as a twin.</b> Set it as your twin and Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here.' : `Set it as your twin and Echo makes an <code>INDEX.md</code> in each folder, <code>registers/</code> and <code>LOG.md</code> here and keeps them up to date as it writes${v.commit ? ', committed with what it writes' : ''}.`}${was ? ` <span class="warn">${esc(was.name)} is your twin now — it stops being one.</span>` : ''}`, `<button class="btn ${x.looks_twin ? 'primary' : 'ghost'} sm" data-kn="twin-set" data-on="1"${s.busy.twinset ? ' disabled' : ''}>Set as your twin</button>`, 'kn-set-twin')
     const g = v.git
     const profiles = (typeof ai === 'function' ? ai().profiles : []) || []
     // Settings → Ingest (K15-03): the vault's skill, or the one Echo finds; Ask's Research (D39).
@@ -846,16 +917,20 @@ export async function createKnowledge(ctx, hooks = {}) {
       ${hooks.about ? hooks.about(v) : ''}
       <section class="set-sec" id="vs-structure"><h3>Structure</h3>${v.structure === 'confirmed' ? '' : `<div class="kn-warn kn-structure-b"><span class="grow"><b>Echo found this vault's shape and doesn't use it yet.</b> ${d.pages ? `Its pages look to be in <code>${esc(d.pages)}/</code>${d.sources ? `, its sources in <code>${esc(d.sources)}/</code>` : ''}${d.templates ? `, its templates in <code>${esc(d.templates)}/</code>` : ''}; until` : 'Until'} you confirm it, Echo reads the whole folder as pages, as Obsidian vaults 0.8 did. Changing a folder below confirms it too.</span><button class="btn primary sm" data-kn="confirm-structure"${s.busy.structure ? ' disabled' : ''}>${s.busy.structure ? 'Confirming…' : 'Confirm the structure'}</button></div>`}<div class="set-card">
         ${row('Name', '', `<input class="set-in" data-kn-set="name" value="${esc(v.name)}" aria-label="The vault's name">`)}
+        ${twinRow}
         ${change('pages', 'Pages live in', P.pages === '' ? '(the folder itself)' : P.pages, d.obsidian ? 'Obsidian opens this folder.' : '')}
         ${change('index', 'Index', P.index, x.index_bytes ? `${kb(x.index_bytes)}${x.index_bytes > 60000 ? ' — large: Claude searches it rather than reading it whole' : ''}` : '')}
         ${change('notes', 'Meeting notes', P.notes, d.notes_count != null ? `${many(d.notes_count, 'note')}, named <code>${esc(P.naming || '{date}-{slug}.md')}</code>` : '')}
         ${change('sources', 'Sources', P.sources, `never edited by Echo${(d.ledgers || []).length ? ` · ledgers ${d.ledgers.map((l) => `<code>${esc(l)}</code>`).join(', ')}` : ''}`)}
         ${row('Read again', 'Detect the structure again — your changes above stay.', `<button class="btn sm" data-kn="reread"${s.busy.reread ? ' disabled' : ''}>Read again</button>`)}
       </div></section>
-      <section class="set-sec" id="vs-minutes"><h3>Meeting minutes</h3><div class="set-card">
-        ${row('Save each call\'s minutes here', 'After Echo writes them. Calls recorded with another AI profile are never saved here by themselves.', sel('minutes', [['auto', 'Automatically'], ['ask', 'Only when I ask'], ['off', 'Never']], m.mode))}
+      <section class="set-sec" id="vs-minutes"><h3>Meeting notes &amp; transcripts</h3><div class="set-card">
+        ${row('Default vault for meetings', 'Unrouted calls and Teams meetings land here when no thread or client vault is set.', `<button class="btn ${isDef ? 'sm kn-def-on' : 'ghost sm'}" data-kn="set-default-vault" data-on="${isDef ? '0' : '1'}" aria-pressed="${isDef}"${s.busy.defvault ? ' disabled' : ''}>${isDef ? 'Default for meetings ✓' : 'Make default for meetings'}</button>`)}
+        ${row('Save each call\'s minutes here', 'After Echo writes them. Calls recorded with another AI profile are never saved here by themselves.', sel('minutes', [['auto', 'Automatically'], ['ask', 'Only when selected'], ['off', 'Off']], m.mode))}
+        ${row('Transcript storage', 'Verbatim transcripts in <code>raw_inbox/</code> stay write-once and link via YAML <code>raw:</code> without bloating the note body.', sel('transcript_mode', [['raw_link', 'Verbatim in raw_inbox/ + raw: link'], ['inline', 'Inline in note'], ['none', 'Notes only']], trMode))}
+        ${!v.twin_v2 ? '' : row('Index, Registers &amp; Topics', 'Deterministic 0-token sync updates <code>INDEX.md</code>, <code>notes/INDEX.md</code>, <code>LOG.md</code> and registers; auto-compile runs Claude in the background when topics match.', sel('compile_topics', [['false', 'Update INDEX.md & Registers + flag behind topics'], ['true', 'Also auto-compile behind topic pages']], compTopics))}
         ${row('As', `<code>${esc(P.notes || 'notes')}/${esc(P.naming || '{date}-{slug}.md')}</code> · a row in <code>${esc((P.index || 'the index').split('/').pop())}</code> · client and thread in the properties · tag`, `<input class="set-in sm" data-kn-set="tag" value="${esc(x.meeting_tag)}" aria-label="The tag meeting notes get">`)}
-        ${row('Also include', 'The transcript and the meeting chat stay in Echo unless you add them.', `<label class="kn-check"><input type="checkbox" data-kn-set="transcript"${m.transcript ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-set="chat"${m.chat ? ' checked' : ''}> Chat</label>`)}
+        ${row('Also include', 'The transcript and the meeting chat stay in Echo unless you add them.', `<label class="kn-check"><input type="checkbox" data-kn-set="transcript"${trMode !== 'none' ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-set="chat"${m.chat ? ' checked' : ''}> Chat</label>`)}
         ${row('Preview', 'How a call lands here: the newest call\'s note and its index row. Nothing is written.', '<button class="btn ghost sm" data-kn="sample">Preview…</button>')}
         ${past}
       </div></section>
@@ -878,7 +953,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       <section class="set-sec" id="vs-skills"><h3>Skills</h3><div class="set-card">
         ${skills.map(skillRow).join('') || row('No skills', 'Skills in <code>.claude/skills</code> or <code>.claude/commands</code> appear here.', '')}
         ${agents.length ? row(`${agents.length} for other agents`, `${agents.map((k) => esc(k.name)).join(' · ')} — in <code>.agents/skills/</code>`, '') : ''}
-        ${twinRow}
+        ${twinSkillRows}
       </div></section>
       <section class="set-sec" id="vs-checks"><h3>Checks</h3><div class="kn-info">${IC.info}<span>Checks are in <button class="kn-lnk" data-kn="tab" data-kn-tab="health">Health</button>.</span></div></section>
       <section class="set-sec" id="vs-git"><h3>Git & AI</h3><div class="set-card">
@@ -904,6 +979,7 @@ export async function createKnowledge(ctx, hooks = {}) {
    *  looked at kept — and asked again, since the poll watches the pages' rev and a setting doesn't change it. */
   function hlReset(reload = true) {
     const s = st(), v = vault()
+    s.health = null
     s.hl = knHealthState(s.vault, s.hl && s.hl.vault === s.vault ? s.hl : null)
     if (reload && v && v.available !== false) loadHealth({ detail: s.tab === 'health' }).then(render)
   }
@@ -987,14 +1063,17 @@ export async function createKnowledge(ctx, hooks = {}) {
   /** The kind shown: what it means, *Fix all* where it applies, its findings — the one shown open with its fix. */
   function hlDetail(sel) {
     const k = sel.kind, x = KN_HEALTH_KINDS[k.kind]
-    const fixAll = x && x[2] && !k.ignored && k.fixAll > 1 ? `<button class="btn sm primary" id="kn-hl-fixall" data-kn="hl-fixall" data-kn-kind="${esc(k.kind)}">${esc(x[2](k.fixAll))}…</button>` : ''
+    const d = hl().data || {}, by = new Map([...(d.findings || []), ...(d.ignored || [])].map((f) => [f.key, f]))
+    const kbBtn = k.kind === 'not_in_index' && d.twin_v2 && !k.ignored
+      ? `<button class="btn sm primary" id="kn-hl-kbindex" data-kn="hl-kb-index"${st().busy.hlkbindex ? ' disabled' : ''}>${st().busy.hlkbindex ? 'Rebuilding…' : 'Rebuild index'}</button>`
+      : ''
+    const fixAll = !kbBtn && x && x[2] && !k.ignored && k.fixAll > 1 ? `<button class="btn sm primary" id="kn-hl-fixall" data-kn="hl-fixall" data-kn-kind="${esc(k.kind)}">${esc(x[2](k.fixAll))}…</button>` : ''
     const keys = k.keys.slice(0, 50)
     if (!keys.includes(sel.key)) keys.push(sel.key)
     const more = k.n > keys.length ? `<div class="set-sub">and ${nf(k.n - keys.length)} more</div>` : ''
-    const d = hl().data || {}, by = new Map([...(d.findings || []), ...(d.ignored || [])].map((f) => [f.key, f]))
     // An AI kind with one finding is headed by what the check named it.
     const title = k.by === 'ai' && k.n === 1 && by.get(k.keys[0]) ? by.get(k.keys[0]).title : x ? x[1](k.n) : k.name
-    return `<div class="kn-fdet"><div class="kn-fdet-h"><div class="row"><h3>${esc(title)}</h3>${k.by === 'ai' ? '<span class="kn-mtag ai">AI</span>' : ''}${k.ignored ? '<span class="kn-mtag">ignored</span>' : k.group === 'needs' ? '<span class="kn-mtag you">needs you</span>' : ''}${fixAll}</div><p>${esc(k.why || '')}</p></div>
+    return `<div class="kn-fdet"><div class="kn-fdet-h"><div class="row"><h3>${esc(title)}</h3>${k.by === 'ai' ? '<span class="kn-mtag ai">AI</span>' : ''}${k.ignored ? '<span class="kn-mtag">ignored</span>' : k.group === 'needs' ? '<span class="kn-mtag you">needs you</span>' : ''}${kbBtn}${fixAll}</div><p>${esc(k.why || '')}</p></div>
       <div class="kn-fdet-b">${keys.map((key, i) => (key === sel.key ? hlOpen(by.get(key), i) : hlRow(by.get(key), i))).join('')}${more}</div></div>`
   }
   /** A finding of the kind, not the one shown: a row to open it. */
@@ -1034,7 +1113,10 @@ export async function createKnowledge(ctx, hooks = {}) {
     const acts = `<button class="btn ghost sm" id="kn-hl-ask" data-kn="hl-ask" data-kn-key="${esc(f.key)}">${IC.ask} Ask about it</button>`
       + `<button class="btn ghost sm" id="kn-hl-ign" data-kn="hl-ignore" data-kn-key="${esc(f.key)}" data-kn-on="${!dt.ignored}">${dt.ignored ? 'List again' : 'Ignore'}</button>`
       + (choices.some((c) => c.choice === 'create') && dt.new_page ? `<button class="btn sm" id="kn-hl-create" data-kn="hl-create" data-name="${esc(dt.new_page.name)}" data-kn-folder="${esc(dt.new_page.folder)}">Create the page</button>` : '')
-      + (tax ? `<button class="btn sm" id="kn-hl-tax" data-kn="open" data-path="${esc(tax)}">Open the taxonomy</button>` : '')
+      + (dt.new_topic ? `<button class="btn primary sm" id="kn-hl-topic-new" data-kn="hl-topic-new" data-name="${esc(dt.new_topic.term)}" data-kn-folder="${esc(dt.new_topic.folder)}">Create topic page</button>` : '')
+      + (dt.compile_topic ? `<button class="btn primary sm" id="kn-hl-compile" data-kn="hl-compile-topic" data-path="${esc(dt.compile_topic.path)}"${s.busy.hlcompile ? ' disabled' : ''}>${s.busy.hlcompile ? 'Starting…' : `Compile topic (${nf(dt.compile_topic.behind)} behind)`}</button>` : '')
+      + (dt.kb_index ? `<button class="btn primary sm" id="kn-hl-kb-index" data-kn="hl-kb-index"${s.busy.hlkbindex ? ' disabled' : ''}>${s.busy.hlkbindex ? 'Rebuilding…' : 'Rebuild index'}</button>` : '')
+      + (tax ? `<button class="btn sm" id="kn-hl-tax" data-kn="open" data-path="${esc(toPage(tax) || tax)}">Open the taxonomy</button>` : '')
       + (ok ? `<button class="btn primary sm" id="kn-hl-fix" data-kn="hl-fix"${busy ? ' disabled' : ''}>${busy ? 'Fixing…' : 'Fix'}</button>` : '')
     return `<div ${card}>${head}${ai}${pick}${toLine}${diff ? `<div class="kn-fx-d">${pmOf(fx)}</div>${diff}` : ''}${reason}<div class="kn-fx-f"><span class="grow">${note}</span>${acts}</div></div>`
   }
@@ -1095,6 +1177,28 @@ export async function createKnowledge(ctx, hooks = {}) {
     const v = vault(), dt = hl().detail, fx = (dt && dt.fix) || {}
     if (!fx.base || !fx.sha) return
     try { await fixed(await run('kn_fix', { id: v.id, key: dt.key, choice: fx.choice || '', base: fx.base, sha: fx.sha }, 'hlfix'), ['#kn-hl-fix']) } catch (err) { say(`Not fixed: ${err.message || err}`) }
+  }
+  async function compileTopicRun(path) {
+    const v = vault()
+    if (!v || !path) return
+    try {
+      const r = await run('kn_compile_topic', { id: v.id, path }, 'hlcompile')
+      await loadIngest()
+      goVault(v.id, 'ingest', r.run)
+    } catch (err) { say(`Not started: ${String(err.message || err).replace(/\.$/, '')}.`) }
+  }
+  async function rebuildKbIndex() {
+    const v = vault()
+    if (!v) return
+    try {
+      const r = await run('kn_kb_index', { id: v.id }, 'hlkbindex')
+      await loadHealth()
+      await loadTree()
+      render()
+      const n = r && Array.isArray(r.written) ? r.written.length : 0
+      done(n ? `Rebuilt index and registers (${nf(n)} ${n === 1 ? 'file' : 'files'} updated).` : 'Index and registers are already up to date.')
+      focusOn('.kn-fx.on', '.kn-fi.on')
+    } catch (err) { say(`Not rebuilt: ${String(err.message || err).replace(/\.$/, '')}.`) }
   }
   async function fixAllGo() {
     const s = st(), x = s.sheet, v = vault(), items = knFixAll(x.fixes, x.findings, x.off).items
@@ -1195,15 +1299,15 @@ export async function createKnowledge(ctx, hooks = {}) {
   const bytes = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`)
   const SRC_IC = { echo: () => IC.call, mail: () => IC.mail, teams: () => IC.chat, web: () => IC.globe }
   const srcIcon = (kind) => (SRC_IC[kind] || (() => IC.file))()
-  const KIND_WORD = { echo: 'from Echo', mail: 'mail', teams: 'Teams chat', web: 'web page' }
+  const KIND_WORD = { echo: HOST_APP === 'Connect' ? 'from Connect' : 'from Echo', mail: 'mail', teams: 'Teams chat', web: 'web page' }
   /** The vault's sources, the first open's question, the skill, the runs (`/ingest`); for the tab's number too. */
   async function loadIngest() {
-    const v = vault(), g = ing()
+    const v = vault(), g = ing(), seq = ++loadSeq
     try {
       const d = await get(`api/kn/${enc(v.id)}/ingest`)
       if (ing() !== g) return
       if (d.error) { g.error = d.error; return }
-      Object.assign(g, { data: d, error: null })
+      if (seq >= (g.dataSeq || 0)) Object.assign(g, { data: d, dataSeq: seq, error: null })
     } catch (e) { g.error = String(e.message || e) }
   }
   /** The Ingest tab: the sources, then the run the route names (its review when it waits for one), else the source
@@ -1240,6 +1344,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   async function fetchRun(g, r) {
     const v = vault()
     if (!knRunMayLoad(g, r)) return false
+    const seq = ++loadSeq
     r.loading = true
     const from = r.next
     let d
@@ -1249,7 +1354,10 @@ export async function createKnowledge(ctx, hooks = {}) {
     if (d.error) { r.error = /no run/.test(d.error) ? 'This run isn\'t one of this vault\'s any more.' : d.error; return true }
     // Its row in the list of runs follows it: its state, what it waits for, what it cost.
     const x = r.data, row = ((g.data || {}).runs || []).find((y) => y.id === r.id)
-    if (row) Object.assign(row, { state: x.state, waiting: x.waiting, reason: x.reason, changes: x.changes, kept: x.kept, cost: x.cost, to_answer: x.to_answer })
+    if (row) {
+      Object.assign(row, { state: x.state, waiting: x.waiting, reason: x.reason, changes: x.changes, kept: x.kept, cost: x.cost, to_answer: x.to_answer })
+      if (seq >= (g.dataSeq || 0)) g.dataSeq = seq
+    }
     if (x.state === 'review') await loadReview(r.id)
     else if (g.run === r) g.review = null
     return true
@@ -1599,7 +1707,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   function skillSheet() {
     const x = st().sheet, d = ing().data || {}, busy = st().busy.ingskill
-    const body = `<p>The twin starter's skill for an inbox: it turns each source into pages, index rows and log lines. Echo writes only <code>.claude/skills/process-inbox/SKILL.md</code>.</p><pre class="kn-skill-text selectable">${esc(d.starter_skill || '')}</pre>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
+    const body = `<p>The twin starter's skill for an inbox: it turns each source into curated pages, topic updates, index entries and registers. Echo writes <code>.claude/skills/process-inbox/</code> (<code>SKILL.md</code> and its companion prompts).</p><pre class="kn-skill-text selectable">${esc(d.starter_skill || '')}</pre>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
     return sheet('Add the starter\'s process-inbox', body, `<span class="grow"></span><button class="btn ghost" id="kn-skill-cancel" data-kn="sheet-close">Cancel</button><button class="btn primary" id="kn-skill-go" data-kn="ing-skill-go"${busy ? ' disabled' : ''}>${busy ? 'Adding…' : 'Add process-inbox'}</button>`, IC.bolt)
   }
   /** *Edit* (K15-08): the change's whole proposed text in an editor; the user's text replaces the run's. */
@@ -1876,19 +1984,19 @@ export async function createKnowledge(ctx, hooks = {}) {
     const slug = String(x.name || 'my-twin').toLowerCase().replace(/[^\p{Alphabetic}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'vault'
     const folder = x.picked ? x.picked.path : 'no folder yet'
     const tree = `my-vault/
-├── AGENTS.md · CLAUDE.md      <em>the rules: structure, page format, index, tags</em>
+├── AGENTS.md · CLAUDE.md      <em>the rules: retrieval order, contract, tags</em>
 ├── README.md                  <em>getting started</em>
-├── log.md                     <em>what changed, one line each</em>
-├── raw_inbox/                 <em>sources, never edited</em>
+├── raw_inbox/                 <em>verbatim sources, never edited</em>
 ├── .claude/skills/
-│   ├── twin/                  <em>/twin — find, answer, remember</em>
-│   └── process-inbox/         <em>/process-inbox — sources → pages</em>
+│   ├── twin/ · twin-capture/  <em>/twin & /twin-capture — ask & capture</em>
+│   └── kb-health/ · process-inbox/  <em>/kb-health & /process-inbox</em>
 └── knowledge/                 <em>the pages · Obsidian opens this</em>
-    ├── CATALOG.md             <em>the index, a table per section</em>
+    ├── INDEX.md · GUIDE.md · LOG.md
+    ├── registers/             <em>DECISIONS.md, OPEN_QUESTIONS.md</em>
     ├── TAG_TAXONOMY.md · TERMS_TAXONOMY.md
     ├── profile/DIGITAL_PROFILE.md   <em>who you are — yours to fill</em>
-    ├── topics/ clients/ activities/ notes/ media/ action-items/
-    └── templates/             <em>meeting note, page</em>`.replace('my-vault', esc(x.picked ? (x.picked.name || 'vault') : slug))
+    ├── topics/ clients/ people/ activities/ notes/ media/
+    └── templates/             <em>meeting note, topic page, page</em>`.replace('my-vault', esc(x.picked ? (x.picked.name || 'vault') : slug))
     const noGit = !d.git
     const body = `<div class="kn-field"><span>Name</span><input class="search kn-in" id="kn-name" value="${esc(x.name || '')}" placeholder="My twin" aria-label="The vault's name"></div>
       <div class="kn-field"><span>Folder</span><div class="kn-inline"><span class="kn-path" title="${esc(folder)}"><code><bdi>${esc(short(folder))}</bdi></code></span><button class="btn" data-kn="pick-new"${x.picking ? ' disabled' : ''}>${x.picking ? 'Choosing…' : 'Pick or make a folder…'}</button></div></div>
@@ -1899,7 +2007,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       <p class="note-line">${IC.info}<span>Your name, from Settings → About me, goes into the profile and the README. Nothing else is yours yet.</span></p>
       ${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
     const blocked = x.picked && (!x.picked.empty || x.picked.refused)
-    const foot = `<span class="set-sub grow">24 files in a new folder.</span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="new-go"${blocked || s.busy.new ? ' disabled' : ''}>${s.busy.new ? 'Creating…' : 'Create'}</button>`
+    const foot = `<span class="set-sub grow">32 files in a new folder.</span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="new-go"${blocked || s.busy.new ? ' disabled' : ''}>${s.busy.new ? 'Creating…' : 'Create'}</button>`
     return sheet('Start a new vault', body, foot, IC.plus)
   }
   function newPageSheet() {
@@ -1928,50 +2036,58 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   function twinSheet() {
     const s = st(), x = s.sheet, v = vault()
+    const sk = x.skill || 'twin'
     const t = x.text
     const name = esc(x.name || (t && t.name) || '')
     const body = `<div class="kn-field"><span>Name</span><span class="kn-inline"><code class="kn-dim">~/.claude/skills/</code><input class="search kn-in sm" id="kn-twin-name" value="${name}" aria-label="The skill's name" spellcheck="false"><code class="kn-dim">/SKILL.md</code></span></div>
-      <p class="set-sub">${t && t.own ? 'This vault\'s own <code>twin</code> skill' : 'Echo\'s starter <code>twin</code> skill'}, its paths made absolute to the vault, so <code>/${name}</code> works in any folder. Read it before you install it: every Claude Code session of yours will be able to use it.</p>
+      <p class="set-sub">${t && t.own ? `This vault's own <code>${esc(sk)}</code> skill` : `Echo's starter <code>${esc(sk)}</code> skill`}, its paths made absolute to the vault, so <code>/${name}</code> works in any folder. Read it before you install it: every Claude Code session of yours will be able to use it.</p>
       ${t && t.taken_by ? `<p class="error">/${esc(t.name)} is ${esc(t.taken_by)}'s twin skill already: choose another name.</p>` : ''}${t && t.installed && t.installed !== t.name ? `<p class="set-sub">Installed now as /${esc(t.installed)}: Install takes that one out and adds /${esc(t.name)}.</p>` : ''}
       ${!t ? '<div class="skeleton"><i></i><i></i></div>' : `<pre class="kn-rowpre kn-twin-text" tabindex="0" aria-label="The file Echo writes">${esc(t.text)}</pre>`}
       ${v && v.profile !== 'system' ? `<div class="kn-warn">${IC.warn}<span><b>This vault is read on ${esc(profName(v.profile))}.</b> From your own Claude Code the skill reads it with that Claude Code's own account and settings, not this profile's.</span></div>` : ''}
       <p class="set-sub">It goes into your own Claude Code (<code>~/.claude</code>); sessions on other AI profiles don't see it. Remove takes out only Echo's copy.</p>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
-    return sheet('Use /twin from any Claude Code session', body, `<span class="grow"></span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="twin-global"${t && !t.taken_by ? '' : ' disabled'}>Install</button>`, IC.ask)
+    return sheet(`Use /${esc(sk)} from any Claude Code session`, body, `<span class="grow"></span><button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="twin-global"${t && !t.taken_by ? '' : ' disabled'}>Install</button>`, IC.ask)
   }
-  /** The twin skill into the user's own Claude Code (Echo #776 `ctx.claude.installSkill`, `uses.skills`): on this click,
-   *  before anything else is awaited (Echo takes it only while the click is fresh); the text the sheet showed, or the
-   *  one Settings would show (Update). Echo never writes over a skill that isn't the plugin's own. */
-  // The click's work is model.js's (`knTwinInstall`, `knTwinRemove`): the host reserves the name first, the new skill
-  // goes in before the old one comes out.
+  /** A Twin skill (`twin`, `twin-capture`, `kb-health`) into the user's own Claude Code (Echo #776 `ctx.claude.installSkill`):
+   *  on this click, before anything else is awaited; Echo never writes over a skill that isn't the plugin's own. */
   async function twinGlobal(v) {
     const s = st(), x = s.sheet && s.sheet.kind === 'twin' ? s.sheet : null
+    const sk = (x && x.skill) || 'twin'
     const say2 = (m) => { if (x && st().sheet === x) { x.error = m; render() } else say(m) }
     if (!ctx.claude || typeof ctx.claude.installSkill !== 'function') return say2('This Echo can\'t add a skill to your own Claude Code.')
     const t = x && x.text
     const name = (x && x.name) || (t && t.name) || ''
     // Only the text the sheet shows, as it shows it (its name typed since: read again first).
     if (!t || t.name !== name) return say2('Wait for the skill\'s text to show, then Install.')
+    const curGlobal = (() => {
+      const list = s.settings && Array.isArray(s.settings.twin_skills) ? s.settings.twin_skills : []
+      const hit = list.find((it) => it.skill === sk)
+      return hit ? hit.global_name : (sk === 'twin' && s.settings ? s.settings.global_twin : null)
+    })()
     let r
-    try { r = await knTwinInstall({ claude: ctx.claude, call, vault: v.id, name, text: t.text, old: (s.settings && s.settings.global_twin) || null, reservedAt: t.reserved_at }) } catch (err) { if (err.again) t.reserved_at = Date.now(); return say2(String(err.message || err)) }
+    try { r = await knTwinInstall({ claude: ctx.claude, call, vault: v.id, skill: sk, name, text: t.text, old: curGlobal || null, reservedAt: t.reserved_at }) } catch (err) { if (err.again) t.reserved_at = Date.now(); return say2(String(err.message || err)) }
     if (x && st().sheet === x) s.sheet = null
     await loadSettings(); render()
     const oldNote = r.old && r.old.error ? ` /${r.old.name} is still there: ${r.old.error}.` : r.old ? ` /${r.old.name} is out.` : ''
     done(`/${name} is in your Claude Code: ~/.claude/skills/${name}/SKILL.md.${oldNote}`)
   }
-  async function twinRemove(v) {
-    const name = st().settings && st().settings.global_twin
+  async function twinRemove(v, sk = 'twin') {
+    const list = (st().settings && Array.isArray(st().settings.twin_skills)) ? st().settings.twin_skills : []
+    const hit = list.find((it) => it.skill === sk)
+    const name = hit ? hit.global_name : (sk === 'twin' && st().settings ? st().settings.global_twin : null)
     if (!name) return
     if (!ctx.claude || typeof ctx.claude.removeSkill !== 'function') return say('This Echo can\'t change your own Claude Code\'s skills.')
     let r
-    try { r = await knTwinRemove({ claude: ctx.claude, call, vault: v.id, name }) } catch (err) { return say(String(err.message || err)) }
+    try { r = await knTwinRemove({ claude: ctx.claude, call, vault: v.id, skill: sk, name }) } catch (err) { return say(String(err.message || err)) }
     await loadSettings(); render()
     done(r.gone ? `/${name} was no longer in your Claude Code (removed with the plugin, or by you): forgotten here.` : `/${name} is out of your Claude Code.`)
   }
   async function loadTwinText() {
     const s = st(), x = s.sheet, v = vault()
     if (!x || x.kind !== 'twin' || !v) return
+    const sk = x.skill || 'twin'
     const want = x.name || ''
-    try { const t = await get(`api/kn/${enc(v.id)}/twin-text?name=${enc(want)}&reserve=1`); if (st().sheet === x && (x.name || '') === want) { x.text = t; if (!x.name) x.name = t.name } } catch (err) { x.error = String(err.message || err) }
+    const skQs = sk === 'twin' ? '' : `skill=${enc(sk)}&`
+    try { const t = await get(`api/kn/${enc(v.id)}/twin-text?${skQs}name=${enc(want)}&reserve=1`); if (st().sheet === x && (x.name || '') === want) { x.text = t; if (!x.name) x.name = t.name } } catch (err) { x.error = String(err.message || err) }
     render()
   }
   function sampleSheet() {
@@ -1984,15 +2100,55 @@ export async function createKnowledge(ctx, hooks = {}) {
       <pre class="kn-rowpre kn-twin-text" tabindex="0" aria-label="The note">${esc(p.note || '')}</pre>`
     return sheet('How a call lands here', body, '<span class="grow"></span><button class="btn primary" data-kn="sheet-close">Close</button>', IC.gem)
   }
+  function queueSheet() {
+    const s = st(), x = s.sheet
+    const k = (S.call && S.call.knowledge) || {}
+    const vs = (k.vaults || []).filter((v) => v.available !== false)
+    const sv = vs.find((v) => v.id === x.vault) || null
+    const trOpts = [
+      ['raw_link', 'Verbatim in raw_inbox/ + raw: link'],
+      ['inline', 'Inline in note'],
+      ['none', 'Notes only (no transcript)'],
+    ]
+    const vRadios = vs.map((v) => {
+      const on = x.vault === v.id
+      const badges = [
+        v.schema === 'twin@2' ? '<span class="tag acc">Twin v2</span>' : '',
+        v.isDefault ? '<span class="tag">default</span>' : '',
+        typeof v.healthScore === 'number' ? healthScorePill(v.healthScore) : '',
+      ].filter(Boolean).join(' ')
+      const sub = v.mode === 'auto' ? 'Saves automatically when routed here' : v.mode === 'ask' ? 'Saves only when selected' : 'Off unless selected for a call'
+      return `<label class="kn-radio kn-qradio${on ? ' on' : ''}"><input type="radio" name="kn-qvault" value="${esc(v.id)}" data-kn-form="qvault"${on ? ' checked' : ''}><span><b>${esc(v.name)}${badges ? ` ${badges}` : ''}</b><span class="set-sub">${esc(sub)}</span></span></label>`
+    }).join('')
+    const skipRadio = `<label class="kn-radio kn-qradio${x.vault === 'none' ? ' on' : ''}"><input type="radio" name="kn-qvault" value="none" data-kn-form="qvault"${x.vault === 'none' ? ' checked' : ''}><span><b>Don't add for this call</b><span class="set-sub">Skip Knowledge even if a default vault saves automatically.</span></span></label>`
+    const optsHtml = x.vault === 'none' ? '' : `<div class="kn-field"><span>Transcript</span><select class="set-in" data-kn-form="qtranscript" aria-label="Transcript storage">${trOpts.map(([val, lbl]) => `<option value="${val}"${x.transcriptMode === val ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select></div>
+      ${sv && sv.schema === 'twin@2' ? `<label class="kn-check"><input type="checkbox" data-kn-form="qcompile"${x.compileTopics ? ' checked' : ''}><span><b>Also auto-compile matched topic pages</b> <span class="set-sub">— runs Claude in the background; off updates <code>INDEX.md</code> &amp; registers with 0 tokens and flags behind topics in Health.</span></span></label>` : ''}`
+    const body = `<p class="set-sub">Pick where <b>${esc((x.callObj && x.callObj.title) || (S.call && S.call.title) || 'this call')}</b> goes as soon as Echo finishes writing its minutes.</p>
+      <div class="kn-qvaults" role="radiogroup" aria-label="Destination vault">${vRadios}${skipRadio}</div>
+      ${optsHtml}
+      ${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
+    const settingsId = x.vault && x.vault !== 'none' ? x.vault : (vs[0] && vs[0].id) || ''
+    const foot = `${settingsId ? `<button class="kn-lnk" data-kn="queue-settings" data-id="${esc(settingsId)}">Default settings…</button>` : ''}<span class="grow"></span>${k.queued ? '<button class="btn ghost" data-kn="queue-reset">Use vault defaults</button>' : ''}<button class="btn ghost" data-kn="sheet-close">Cancel</button><button class="btn primary" data-kn="queue-go"${s.busy.queueCall ? ' disabled' : ''}>${s.busy.queueCall ? 'Saving…' : x.vault === 'none' ? 'Skip this call' : 'Queue for Knowledge'}</button>`
+    return sheet('Send to Knowledge when minutes are ready', body, foot, IC.gem)
+  }
   function saveSheet() {
     const s = st(), x = s.sheet, pv = x.preview
     const vs = ((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).filter((v) => v.available)
+    const trMode = x.transcriptMode || (pv && pv.transcript_mode) || (x.transcript ? 'inline' : 'none')
+    const trOpts = [
+      ['raw_link', 'Verbatim in raw_inbox/ + raw: link'],
+      ['inline', 'Inline in note'],
+      ['none', 'Notes only'],
+    ]
     const body = `<div class="kn-field"><span>Vault</span><select class="set-in" data-kn-form="svault" aria-label="Vault">${vs.map((v) => `<option value="${esc(v.id)}"${v.id === x.vault ? ' selected' : ''}>${esc(v.name)}</option>`).join('')}</select></div>
       ${!pv ? '<div class="skeleton"><i></i><i></i></div>' : `<div class="kn-field"><span>As</span><span class="kn-inline"><code class="kn-dim">${esc(pv.path.split('/').slice(0, -1).join('/'))}/</code><input class="search kn-in sm kn-stem" id="kn-stem" value="${esc(x.stem != null ? x.stem : pv.stem)}" aria-label="File name">.md</span></div>
       ${pv.exists && !x.stemEdited ? '<p class="set-sub kn-indent warn">A note with this name is there — it gets -2.</p>' : ''}
       <div class="kn-field"><span>Index row</span>${pv.row ? `<pre class="kn-rowpre">${esc(pv.row)}</pre>` : '<span class="set-sub">This vault has no index.</span>'}</div>
       ${pv.index ? `<div class="kn-field"><span></span><span class="set-sub">→ <code>${esc(pv.index)}</code></span></div>` : ''}
-      <div class="kn-field"><span>Include</span><div class="kn-inline"><label class="kn-check"><input type="checkbox" checked disabled> Minutes</label><label class="kn-check"><input type="checkbox" data-kn-form="transcript"${x.transcript ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-form="chat"${x.chat ? ' checked' : ''}> Chat</label></div></div>
+      <div class="kn-field"><span>Include</span><div class="kn-inline"><label class="kn-check"><input type="checkbox" checked disabled> Minutes</label><label class="kn-check"><input type="checkbox" data-kn-form="transcript"${trMode !== 'none' ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-form="chat"${x.chat ? ' checked' : ''}> Chat</label></div></div>
+      <div class="kn-field"><span>Transcript storage</span><select class="set-in" data-kn-form="transcriptMode" aria-label="Transcript storage">${trOpts.map(([val, lbl]) => `<option value="${val}"${trMode === val ? ' selected' : ''}>${esc(lbl)}</option>`).join('')}</select></div>
+      ${trMode === 'raw_link' && pv.raw_path ? `<div class="kn-field"><span>Raw file</span><span class="set-sub"><code>${esc(pv.raw_path)}</code> · write-once</span></div>` : ''}
+      ${pv.twin_v2 ? `<label class="kn-check"><input type="checkbox" data-kn-form="compileTopics"${x.compileTopics ? ' checked' : ''}><span>Also auto-compile matched topic pages${(pv.matched_topics || []).length ? ` (${pv.matched_topics.map((tp) => `<code>${esc(tp)}</code>`).join(', ')})` : ''}</span></label>` : ''}
       ${pv.profile_ok ? '' : `<div class="kn-warn">${IC.warn}<span><b>This call's text goes only to ${esc(profName(pv.call_profile))}.</b> ${esc(vs.find((v) => v.id === x.vault) ? vs.find((v) => v.id === x.vault).name : 'This vault')} is read by <b>${esc(profName(pv.vault_profile))}</b> — saving it there lets that profile's sessions read these minutes.</span></div>`}
       <p class="set-sub">${pv.commit ? `Commits only this note${pv.people ? ', the index row and its people\'s pages' : ' and the index row'}${pv.branch ? ` on <code>${esc(pv.branch)}</code>` : ''}.` : 'Commits are off for this vault — you commit.'}</p>`}
       ${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}`
@@ -2017,6 +2173,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'rows': return rowsSheet()
       case 'remove': return removeSheet()
       case 'twin': return twinSheet()
+      case 'queue': return queueSheet()
       case 'save': return saveSheet()
       case 'sample': return sampleSheet()
       case 'fixall': return fixAllSheet()
@@ -2031,16 +2188,23 @@ export async function createKnowledge(ctx, hooks = {}) {
   // part comes after the first draw (K11-10). Every title, path, name and message is others' words: `esc()` ──
   function homeSt() {
     const s = st()
-    if (!s.home || s.home.vault !== s.vault) s.home = { vault: s.vault, data: null, error: null, filter: 'all', polls: 0 }
+    if (!s.home || s.home.vault !== s.vault) s.home = { vault: s.vault, data: null, dataSeq: 0, error: null, filter: 'all', polls: 0 }
     return s.home
   }
   async function loadHome() {
-    const v = vault(), g = homeSt()
+    const s = st(), v = vault(), g = homeSt()
     if (!v) return
+    const seq = ++loadSeq
     try {
       const d = await get(`api/kn/${enc(v.id)}/home`)
       if (homeSt() !== g) return
-      if (d.error) g.error = d.error; else Object.assign(g, { data: d, error: null })
+      if (d.error) g.error = d.error
+      else if (seq >= (g.dataSeq || 0)) {
+        Object.assign(g, { data: d, dataSeq: seq, error: null })
+        if (!s.health || s.health.vault !== v.id || seq >= (s.health.dataSeq || 0)) {
+          s.health = d.health ? { ...d.health, vault: v.id, rev: d.rev || null, dataSeq: seq } : null
+        }
+      }
     } catch (e) { g.error = String(e.message || e) }
     // git is read on a thread of its own: Home asks again until its part is there (a few times, then the 2 s poll's rev).
     if (g.data && g.data.whats_new && ['reading', 'pending'].includes(g.data.whats_new.git) && g.polls < 20) {
@@ -2050,7 +2214,7 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
   const HOME_WHO = { minutes: 'echo', people: 'echo', starter: 'echo', editor: 'echo', 'new-page': 'echo', ingest: 'ingest', ask: 'ask', health: 'health', outside: 'out' }
   const HOME_SUG = { meeting: IC.cal, note: IC.file, actions: IC.tasks, contradiction: IC.warn }
-  const HOME_KIND = { echo: 'Echo', mail: 'mail', teams: 'Teams', web: 'web', file: 'files' }
+  const HOME_KIND = { echo: HOST_APP === 'Connect' ? 'Connect' : 'Echo', mail: 'mail', teams: 'Teams', web: 'web', file: 'files' }
   /** A path as the vault's pages see it (the pages root left off). */
   const inPages = (p) => { const r = ((vault() || {}).paths || {}).pages || ''; return r && String(p).startsWith(`${r}/`) ? String(p).slice(r.length + 1) : String(p) }
   function homeView() {
@@ -2389,17 +2553,18 @@ export async function createKnowledge(ctx, hooks = {}) {
   }
 
   // ── the call page (Echo's `call.header`, `call.menu` and `call.minutes` slots, wired in client.js): the chip, the ⋯
-  // menu's items, the minutes' line, the save sheet ──
+  // menu's items, the minutes' line, the pre-minutes queue sheet and the save sheet ──
   function callChip(c) {
     const k = c && c.knowledge
     // Until minutes are saved into vaults (a later version), the chip says so and promises nothing.
     if (k && k.later) return (k.vaults || []).length ? `<span class="kn-chip off kn-chip-later" title="${esc(k.later)}">${IC.gem} Knowledge: saving minutes comes in a later version</span>` : ''
-    const x = knChipState(k)
+    const beforeMinutes = !(c && c.notes)
+    const x = knChipState(k, { beforeMinutes })
     if (x.state === 'none' && !(k && k.vaults && k.vaults.length && st().chip === c.name)) return ''
     const s = st()
     const open = s.chip === c.name
-    const cls = { will: 'will', saved: 'done', kept: 'kept', failed: 'kept', stale: 'will', off: 'off', removed: 'off' }[x.state] || 'will'
-    const arrow = x.state === 'saved' ? ' ↗' : x.state === 'will' || x.state === 'off' ? ' ▾' : ''
+    const cls = { queued: 'queued', will: 'will', pick: 'pick', saved: 'done', kept: 'kept', failed: 'kept', stale: 'will', off: 'off', removed: 'off' }[x.state] || 'will'
+    const arrow = x.state === 'saved' ? ' ↗' : (x.state === 'queued' || x.state === 'will' || x.state === 'pick' || x.state === 'off') ? ' ▾' : ''
     const menu = open ? chipMenu(c, x) : ''
     return `<span class="kn-rel kn-end"><button class="kn-chip ${cls}" data-kn="chip" data-kn-call="${esc(c.name)}" aria-haspopup="menu" aria-expanded="${open}" title="${esc(x.error || x.label || '')}">${x.state === 'kept' || x.state === 'failed' ? IC.warn : IC.gem} ${esc(x.label)}${arrow}</button>${menu}</span>`
   }
@@ -2419,15 +2584,21 @@ export async function createKnowledge(ctx, hooks = {}) {
     }
     // A vault on another AI profile never takes this call by itself (its text stays on the call's profile); the
     // call's ⋯ → Save to Knowledge… can, after a warning.
+    const hasChoice = (id) => Array.isArray(choice) ? choice.includes(id) : choice === id
     const items = vs.map((v) => k.profile && v.profile !== k.profile
       ? `<button class="menu-item kn-mi" role="menuitemradio" aria-checked="false" disabled title="This call's text stays on its own AI profile; ⋯ → Save to Knowledge… can save it there after a warning."><span class="kn-sp"></span><span class="grow">${esc(v.name)}</span><span class="kn-mi-r">another AI profile</span></button>`
-      : `<button class="menu-item kn-mi${(choice ? choice === v.id : targets.has(v.id)) ? ' on' : ''}" role="menuitemradio" aria-checked="${choice ? choice === v.id : targets.has(v.id)}" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="${esc(v.id)}">${(choice ? choice === v.id : targets.has(v.id)) ? IC.check : '<span class="kn-sp"></span>'}<span class="grow">${esc(v.name)}</span><span class="kn-mi-r">${v.mode === 'auto' ? 'automatically' : v.mode === 'ask' ? 'when I ask' : 'never'}</span></button>`).join('')
+      : `<button class="menu-item kn-mi${(choice ? hasChoice(v.id) : targets.has(v.id)) ? ' on' : ''}" role="menuitemradio" aria-checked="${choice ? hasChoice(v.id) : targets.has(v.id)}" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="${esc(v.id)}">${(choice ? hasChoice(v.id) : targets.has(v.id)) ? IC.check : '<span class="kn-sp"></span>'}<span class="grow">${esc(v.name)}</span><span class="kn-mi-r">${v.mode === 'auto' ? 'automatically' : v.mode === 'ask' ? 'when selected' : 'off'}</span></button>`).join('')
     return `<div class="menu kn-chip-menu" role="menu"><div class="kn-menu-h">Save this call's minutes to</div>${items}<div class="menu-sep"></div><button class="menu-item kn-mi${choice === 'none' ? ' on' : ''}" role="menuitem" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="none">${choice === 'none' ? IC.check : '<span class="kn-sp"></span>'}Don't save this call</button>${choice ? `<button class="menu-item kn-mi" role="menuitem" data-kn="choose" data-kn-call="${esc(c.name)}" data-vault="">Back to the vaults' rules</button>` : ''}<div class="kn-menu-foot">Saved after the minutes are written — never the audio, the transcript or the chat unless the vault asks for them.</div></div>`
   }
-  /** The call's ⋯ items (`call.menu`): *Open in <vault>* once saved, *Save to Knowledge…* — each `{id, label, run}`. */
+  /** The call's ⋯ items (`call.menu`): before minutes exist, *Send to Knowledge…* queues the destination; once saved or
+   *  written, *Open in <vault>* and *Save to Knowledge…* — each `{id, label, run}`. */
   function callMenu(c) {
     const k = c && c.knowledge
-    if (!k || !(k.vaults || []).length || !c.notes) return []
+    if (!k || !(k.vaults || []).length) return []
+    if (!c.notes) {
+      const q = k.queued
+      return [{ id: 'save', label: q && q.vaultId ? 'Change Knowledge vault…' : 'Send to Knowledge…', run: () => openQueue(c) }]
+    }
     const x = knChipState(k)
     const saved = (k.record && k.record.saved) || []
     const out = []
@@ -2439,16 +2610,51 @@ export async function createKnowledge(ctx, hooks = {}) {
   function countdownLine(c) {
     if (c && c.knowledge && c.knowledge.later) return ''
     const x = knChipState(c && c.knowledge)
+    if (x.state === 'queued') {
+      return `<p class="kn-then">${IC.gem}<span>Queued for <b>${esc(x.names)}</b>${x.transcript ? ' (+ transcript in <code>raw_inbox/</code>)' : ''}, when the minutes are ready.</span></p>`
+    }
     if (x.state !== 'will') return ''
     const names = x.label.replace('Minutes → ', '')
     return `<p class="kn-then">${IC.gem}<span>Then saved to <b>${esc(names)}</b>, with a row in the index.</span></p>`
+  }
+  function openQueue(c0) {
+    const s = st(), c = c0 || S.call || {}
+    const k = c.knowledge || (S.call && S.call.knowledge) || {}
+    const vs = (k.vaults || []).filter((v) => v.available !== false)
+    if (!vs.length) return say('No vault to save into — connect one in Knowledge first.')
+    let picked = vs[0].id
+    if (k.queued) {
+      picked = k.queued.mode === 'skip' || !k.queued.vaultId ? 'none' : k.queued.vaultId
+    } else if ((k.targets || []).length && vs.some((v) => v.id === k.targets[0].id)) {
+      picked = k.targets[0].id
+    } else if ((k.routed || []).length && vs.some((v) => v.id === k.routed[0])) {
+      picked = k.routed[0]
+    } else if (k.defaultVaultId && vs.some((v) => v.id === k.defaultVaultId)) {
+      picked = k.defaultVaultId
+    }
+    const sv = vs.find((v) => v.id === picked) || vs[0]
+    const trMode = (k.queued && k.queued.transcriptMode) || (sv && sv.transcriptMode) || (sv && sv.schema === 'twin@2' ? 'raw_link' : 'none')
+    const comp = k.queued && k.queued.compileTopics != null ? !!k.queued.compileTopics : !!(sv && sv.compileTopics)
+    s.chip = null
+    s.sheet = {
+      kind: 'queue',
+      call: c.name || '',
+      callObj: { name: c.name || '', id: c.id || c.name || '', folder: c.folder || c.name || '', title: c.title || '' },
+      vault: picked,
+      transcriptMode: trMode,
+      compileTopics: comp,
+      error: null,
+    }
+    render()
   }
   async function openSave(callName, vaultId) {
     const s = st(), k = (S.call && S.call.knowledge) || {}
     const first = knSaveVault(k, vaultId)
     if (!first) return say('No vault to save into — connect one in Knowledge first.')
+    const sv = (k.vaults || []).find((v) => v.id === first) || null
+    const initTr = (sv && sv.transcriptMode) || (sv && sv.schema === 'twin@2' ? 'raw_link' : 'none')
     s.chip = null
-    s.sheet = { kind: 'save', call: callName, vault: first, preview: null, transcript: false, chat: false }
+    s.sheet = { kind: 'save', call: callName, vault: first, preview: null, transcript: initTr !== 'none', transcriptMode: initTr, compileTopics: !!(sv && sv.compileTopics), chat: false }
     render()
     await loadPreview()
   }
@@ -2458,7 +2664,11 @@ export async function createKnowledge(ctx, hooks = {}) {
     try {
       const pv = await get(`api/kn/${enc(x.vault)}/preview?call=${enc(x.call)}&stem=${enc(x.stem || '')}`)
       if (pv.error) throw new Error(pv.error)
-      x.preview = pv; x.transcript = pv.transcript; x.chat = pv.chat
+      x.preview = pv
+      x.transcriptMode = pv.transcript_mode || (pv.transcript ? 'inline' : 'none')
+      x.transcript = x.transcriptMode !== 'none'
+      x.compileTopics = !!pv.compile_topics
+      x.chat = pv.chat
     } catch (e) { x.error = String(e.message || e) }
     render()
   }
@@ -2466,12 +2676,16 @@ export async function createKnowledge(ctx, hooks = {}) {
     try {
       const r = await run('kn_save_minutes', args, busy)
       if (r && r.mismatch) return r
+      if (typeof loadCall === 'function' && S.selected) await loadCall(S.selected)
+      if (r && r.state === 'kept') S.notice = 'You changed that note in the vault, so Echo kept your version.'
+      else if (r && r.path) {
+        const msg = `Saved to ${r.path}${r.commit && !/^(off|skipped)/.test(r.commit) ? ', committed' : ''}.`
+        S.notice = msg
+        setTimeout(() => { if (S.notice === msg) { S.notice = null; render() } }, 4000)
+      }
       st().sheet = null
       st().chip = null
-      if (typeof loadCall === 'function' && S.selected) await loadCall(S.selected)
       render()
-      if (r && r.state === 'kept') say('You changed that note in the vault, so Echo kept your version.')
-      else if (r && r.path) done(`Saved to ${r.path}${r.commit && !/^(off|skipped)/.test(r.commit) ? ', committed' : ''}.`)
       return r
     } catch (e) { if (st().sheet) { st().sheet.error = String(e.message || e); render() } else say(`Not saved: ${e.message || e}`) }
   }
@@ -2480,7 +2694,10 @@ export async function createKnowledge(ctx, hooks = {}) {
   function settingsVaults() {
     const d = st().data
     if (!d) { load().then(render); return '' }
-    const rows = d.vaults.map((v) => `<div class="set-row"><div class="kn-vrow"><span class="kn-gem">${IC.gem}</span><div><b>${esc(v.name)}${v.minutes && v.minutes.mode === 'auto' ? ' <span class="tag acc">★ minutes</span>' : ''}${v.available === false ? ` <span class="tag warn">${v.given === false ? 'pick its folder again' : 'folder not found'}</span>` : ''}</b><div class="set-sub kn-path-line" title="${esc(v.root)}"><code><bdi>${esc(short(v.root))}</bdi></code></div><div class="set-sub">${[v.pages != null ? many(v.pages, 'page') : '', v.git || v.in_git ? 'git' : '', v.minutes.mode === 'ask' ? 'minutes when I ask' : v.minutes.mode === 'off' ? 'no minutes' : '', esc(profName(v.profile))].filter(Boolean).join(' · ')}</div></div></div><div class="set-ctl"><button class="btn sm" data-kn="settings-open" data-id="${esc(v.id)}">Open</button></div></div>`).join('')
+    const rows = d.vaults.map((v) => {
+      const hs = v.available !== false ? vaultHealthScore(v) : null
+      return `<div class="set-row"><div class="kn-vrow"><span class="kn-gem">${IC.gem}</span><div><b>${esc(v.name)}${hs != null ? ` ${healthScorePill(hs)}` : ''}${v.minutes && v.minutes.mode === 'auto' ? ' <span class="tag acc">★ minutes</span>' : ''}${v.available === false ? ` <span class="tag warn">${v.given === false ? 'pick its folder again' : 'folder not found'}</span>` : ''}</b><div class="set-sub kn-path-line" title="${esc(v.root)}"><code><bdi>${esc(short(v.root))}</bdi></code></div><div class="set-sub">${[v.pages != null ? many(v.pages, 'page') : '', v.git || v.in_git ? 'git' : '', v.minutes.mode === 'ask' ? 'minutes when I ask' : v.minutes.mode === 'off' ? 'no minutes' : '', esc(profName(v.profile))].filter(Boolean).join(' · ')}</div></div></div><div class="set-ctl"><button class="btn sm" data-kn="settings-open" data-id="${esc(v.id)}">Open</button></div></div>`
+    }).join('')
     const add = `<div class="set-row"><div><b>Add a vault</b><div class="set-sub">Connect a folder you already have, or start a new one from Echo's twin starter.</div></div><div class="set-ctl"><button class="btn sm" data-kn="connect">Connect a folder…</button><button class="btn sm" data-kn="new">Start a new vault…</button></div></div>`
     return `<div class="set-sec"><h3>Vaults</h3><div class="set-card">${rows}${add}</div><p class="set-foot">Each vault's structure, meeting minutes and skills are in Knowledge → the vault → Settings, and its checks in the vault's Health.</p></div>`
   }
@@ -2691,12 +2908,59 @@ export async function createKnowledge(ctx, hooks = {}) {
         if (x && x.kind === 'newpage' && (st().tree || { pages: [] }).pages.some((p) => p.path.split('/').slice(0, -1).join('/') === folder)) { x.folder = folder; render() }
         return
       }
+      case 'hl-topic-new': {
+        await openNewPage(d.name)
+        const x = st().sheet
+        if (x && x.kind === 'newpage') {
+          x.folder = d.knFolder || 'topics'
+          if ((x.templates || []).includes('topic-page.md')) x.template = 'topic-page.md'
+          render()
+        }
+        return
+      }
+      case 'hl-compile-topic': return compileTopicRun(d.path)
+      case 'hl-kb-index': return rebuildKbIndex()
       case 'hl-fixall': return openFixAll(d.knKind)
       case 'hl-fixall-go': return fixAllGo()
       case 'hl-lint': return runLint()
       case 'hl-lint-stop': return stopLint()
       case 'hl-lint-ok': { const ai = (hl().data || {}).ai; if (ai) { s.lintSeen = { ...(s.lintSeen || {}), [s.vault]: ai.run }; render() } return focusOn('#kn-hl-lint', '.kn-fi.on') }
       case 'set-bool': return setVault(d.key, d.val)
+      case 'twin-set': {
+        if (!v) return
+        const on = d.on === '1'
+        const go = async () => {
+          try {
+            const r = await run('kn_set', { id: v.id, key: 'twin', value: on ? 'on' : 'off' }, 'twinset')
+            const gone = (r.unmarked || []).map((o) => o.name)
+            await load()
+            await loadSettings()
+            render()
+            done(on ? `${v.name} is your twin${gone.length ? `; ${gone.join(', ')} no longer is` : ''}.` : `${v.name} is no longer your twin.`)
+          } catch (err) { say(String(err.message || err)) }
+        }
+        const x = s.settings || {}, was = x.twin_now
+        // Asked first when it moves the twin, or when Echo will make files this vault doesn't have the shape for.
+        const makes = on && !x.looks_twin ? `Echo will make an INDEX.md in each folder, registers/ and LOG.md in ${v.name} and keep them up to date as it writes${v.commit ? ', committed with what it writes' : ''}.` : ''
+        const moves = on && was ? `${was.name} stops being your twin: Echo no longer updates its index, registers and log by itself.` : ''
+        if (makes || moves) return askFirst(`Set ${v.name} as your twin?`, [makes, moves].filter(Boolean).join(' '), 'Set as your twin', go)
+        return go()
+      }
+      case 'set-default-vault': {
+        if (!v) return
+        const wantId = d.on === '1' ? v.id : ''
+        try {
+          const r = await run('kn_set_default_vault', { id: wantId }, 'defvault')
+          if (s.data) {
+            s.data.default = r.default || null
+            for (const vx of s.data.vaults || []) vx.is_default = vx.id === s.data.default
+          }
+          await loadCall()
+          render()
+          done(r.default ? `${v.name} is the default vault for meetings.` : `${v.name} is no longer the default vault.`)
+        } catch (err) { say(String(err.message || err)) }
+        return
+      }
       case 'scope-clear': await setVault('clients', ''); return setVault('threads', '')
       case 'rows': return openRows([d.path])
       case 'rows-go': return rowsGo()
@@ -2711,11 +2975,23 @@ export async function createKnowledge(ctx, hooks = {}) {
         try { const r = await run('kn_people_sync', { id: v.id }, 'people'); await loadSettings(); await loadTree(); done(r.added + r.changed + (r.adopted || 0) ? `${many(r.added, 'new person page')}, ${r.changed + (r.adopted || 0)} changed${v.commit && r.commit && !String(r.commit).startsWith('skipped') && r.commit !== 'off' ? ', one commit' : ''}.` : 'The person pages are up to date.') } catch (err) { say(String(err.message || err)) }
         return render()
       }
-      case 'twin-add': return askFirst(`Add the twin skill to ${v.name}?`, 'Echo writes only .claude/skills/twin/SKILL.md.', 'Add', async () => { try { await run('kn_twin', { id: v.id, op: 'add' }, 'twin'); await run('kn_reread', { id: v.id }); await refreshAll(); await loadSettings(); render(); done('The twin skill is in the vault.') } catch (err) { say(String(err.message || err)) } })
+      case 'twin-add': {
+        const sk = d.skill || 'twin'
+        const note = sk === 'kb-health' ? 'Echo writes .claude/skills/kb-health/ (SKILL.md and new-topic-page.md).' : `Echo writes only .claude/skills/${sk}/SKILL.md.`
+        return askFirst(`Add the ${sk} skill to ${v.name}?`, note, 'Add', async () => { try { await run('kn_twin', { id: v.id, op: 'add', ...(sk === 'twin' ? {} : { skill: sk }) }, 'twin'); await run('kn_reread', { id: v.id }); await refreshAll(); await loadSettings(); render(); done(`The ${sk} skill is in the vault.`) } catch (err) { say(String(err.message || err)) } })
+      }
       case 'sample': { const x = s.sheet = { kind: 'sample' }; render(); try { x.preview = await get(`api/kn/${enc(v.id)}/sample`) } catch (err) { x.preview = null; say(String(err.message || err)) } return st().sheet === x ? render() : undefined }
-      case 'twin-global-ask': s.sheet = { kind: 'twin', name: (s.settings && s.settings.global_twin) || '', text: null }; render(); return loadTwinText()
+      case 'twin-global-ask': {
+        const sk = d.skill || 'twin'
+        const list = (s.settings && Array.isArray(s.settings.twin_skills)) ? s.settings.twin_skills : []
+        const hit = list.find((it) => it.skill === sk)
+        const gName = hit ? (hit.global_name || '') : (sk === 'twin' && s.settings ? (s.settings.global_twin || '') : '')
+        s.sheet = { kind: 'twin', skill: sk, name: gName, text: null }
+        render()
+        return loadTwinText()
+      }
       case 'twin-global': return twinGlobal(v)
-      case 'twin-remove': return twinRemove(v)
+      case 'twin-remove': return twinRemove(v, d.skill || 'twin')
       case 'remove-ask': s.sheet = { kind: 'remove' }; return render()
       case 'remove-go': try { const name = v.name; await run('kn_remove', { id: v.id }, 'remove'); s.sheet = null; s.vault = ''; s.lastVault = null; try { localStorage.removeItem(VAULT_KEY) } catch { /* off */ } await refreshAll(); go(KN_BASE, { replace: true }); done(`${name} is no longer in Echo. Its folder is as it was.`) } catch (err) { say(String(err.message || err)) } return
       case 'settings-open': return goVault(d.id, 'settings')
@@ -2734,25 +3010,77 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'new-go': return newGo()
       case 'newpage-go': return newPageGo()
       // the call page
-      case 'chip': s.chip = s.chip === d.knCall ? null : d.knCall; {
-        const x = knChipState(S.call && S.call.knowledge)
-        if (x.state === 'saved' && s.chip) { s.chip = null; return openSavedNote(x.vault, x.path) }
-      } return render()
+      case 'chip': {
+        const curCall = S.call
+        const beforeMinutes = !(curCall && curCall.notes)
+        const x = knChipState(curCall && curCall.knowledge, { beforeMinutes })
+        if (x.state === 'saved') { s.chip = null; return openSavedNote(x.vault, x.path) }
+        if (beforeMinutes) { s.chip = null; return openQueue(curCall || { name: d.knCall }) }
+        if (x.state === 'pick') { s.chip = null; return openSave(d.knCall) }
+        s.chip = s.chip === d.knCall ? null : d.knCall
+        return render()
+      }
       case 'chip-open': s.chip = null; return openSavedNote(d.vault, d.path)
       case 'choose': try { await run('kn_call_choice', { call: d.knCall, vault: d.vault || null }); s.chip = null; if (typeof loadCall === 'function') await loadCall(S.selected); render() } catch (err) { say(String(err.message || err)) } return
+      case 'queue-settings': {
+        const targetVault = d.id || s.vault
+        s.scrollTo = 'vs-minutes'
+        if (targetVault) goVault(targetVault, 'settings')
+        dropSheet()
+        render()
+        return
+      }
+      case 'queue-reset': {
+        const x = s.sheet
+        if (!x || x.kind !== 'queue') return
+        try {
+          await run('kn_queue_call', { call: x.callObj || x.call, reset: true }, 'queueCall')
+          await loadCall()
+          s.sheet = null
+          render()
+        } catch (err) { x.error = String(err.message || err); render() }
+        return
+      }
+      case 'queue-go': {
+        const x = s.sheet
+        if (!x || x.kind !== 'queue') return
+        try {
+          const skip = x.vault === 'none'
+          const r = await run('kn_queue_call', {
+            call: x.callObj || x.call,
+            vaultId: skip ? null : x.vault,
+            transcriptMode: skip ? null : x.transcriptMode,
+            compileTopics: skip ? false : !!x.compileTopics,
+          }, 'queueCall')
+          await loadCall()
+          const vName = !skip && (((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).find((vx) => vx.id === x.vault) || {}).name
+          const msg = skip ? 'This call will not be saved to Knowledge.' : `Queued for ${vName || (r && r.queued && r.queued.vaultId) || 'Knowledge'} when minutes finish.`
+          S.notice = msg
+          s.sheet = null
+          render()
+          setTimeout(() => { if (S.notice === msg) { S.notice = null; render() } }, 4000)
+        } catch (err) { x.error = String(err.message || err); render() }
+        return
+      }
       case 'save-as-new': return saveMinutes({ call: d.knCall, vault: d.vault, new: true })
       case 'save-replace': return askFirst('Write the new minutes over your version?', 'Your changes to the note are replaced by the new minutes.', 'Replace', () => saveMinutes({ call: d.knCall, vault: d.vault, replace: true }), true)
       case 'save-again': return saveMinutes({ call: d.knCall, vault: d.vault })
       case 'save-minutes-go': {
         const x = s.sheet, stem = (document.getElementById('kn-stem') || {}).value
-        const r = await saveMinutes({ call: x.call, vault: x.vault, stem: stem && stem !== (x.preview || {}).stem ? stem : '', transcript: !!x.transcript, chat: !!x.chat, anyway: !(x.preview || {}).profile_ok })
+        const trMode = x.transcriptMode || (x.transcript ? 'inline' : 'none')
+        const r = await saveMinutes({ call: x.call, vault: x.vault, stem: stem && stem !== (x.preview || {}).stem ? stem : '', transcript: trMode !== 'none', transcriptMode: trMode, compileTopics: !!x.compileTopics, chat: !!x.chat, anyway: !(x.preview || {}).profile_ok })
         if (r && r.mismatch) { x.error = 'Not saved: the profiles differ.'; render() }
         return
       }
     }
   })
   function openSavedNote(vaultId, path) {
-    goVault(vaultId, 'pages', path)
+    const vData = vaults().find((x) => x.id === vaultId)
+    const vCall = (((S.call && S.call.knowledge) || {}).vaults || []).find((x) => x.id === vaultId)
+    const pf = (vData && vData.paths && vData.paths.pages) || (vCall && vCall.pagesDir) || ''
+    const rel = String(path || '')
+    const pagePath = pf && rel.startsWith(`${pf}/`) ? rel.slice(pf.length + 1) : rel
+    goVault(vaultId, 'pages', pagePath)
   }
   ctx.listen('input', (e) => {
     const t = e.target
@@ -2819,7 +3147,30 @@ export async function createKnowledge(ctx, hooks = {}) {
       else if (k === 'folder') s.sheet.folder = t.value
       else if (k === 'template') s.sheet.template = t.value
       else if (k === 'row') s.sheet.row = t.checked
-      else if (k === 'transcript') s.sheet.transcript = t.checked
+      else if (k === 'transcript') {
+        s.sheet.transcript = t.checked
+        s.sheet.transcriptMode = t.checked ? ((s.sheet.preview && s.sheet.preview.twin_v2) ? 'raw_link' : 'inline') : 'none'
+        return render()
+      }
+      else if (k === 'transcriptMode') {
+        s.sheet.transcriptMode = t.value
+        s.sheet.transcript = t.value !== 'none'
+        return render()
+      }
+      else if (k === 'compileTopics') s.sheet.compileTopics = t.checked
+      else if (k === 'qvault') {
+        s.sheet.vault = t.value
+        if (t.value !== 'none') {
+          const sv = (((S.call && S.call.knowledge && S.call.knowledge.vaults) || []).find((vx) => vx.id === t.value)) || null
+          if (sv) {
+            s.sheet.transcriptMode = sv.transcriptMode || (sv.schema === 'twin@2' ? 'raw_link' : 'none')
+            s.sheet.compileTopics = !!sv.compileTopics
+          }
+        }
+        return render()
+      }
+      else if (k === 'qtranscript') { s.sheet.transcriptMode = t.value; return render() }
+      else if (k === 'qcompile') s.sheet.compileTopics = t.checked
       else if (k === 'chat') s.sheet.chat = t.checked
       else if (k === 'svault') { s.sheet.vault = t.value; s.sheet.preview = null; s.sheet.stem = null; s.sheet.stemEdited = false; render(); return loadPreview() }
       if (k === 'name') return
@@ -2849,8 +3200,8 @@ export async function createKnowledge(ctx, hooks = {}) {
     settingsVaults, paletteActions, dropped, askVault, sheetKind: () => (st().sheet ? st().sheet.kind : null),
     closeSheet: () => dropSheet(), asking: () => !!st().asking, closeAsking: () => { st().asking = null }, editing: () => knPageEditing(S.kn),
     badge: () => {
-      const s = st(), h = s.hl && s.hl.vault === s.vault && s.hl.data, gi = s.ing && s.ing.vault === s.vault && s.ing.data
-      return (gi ? knIngestWaiting(gi.runs) : 0) + (h ? knHealthList(h.findings).needs : 0)
+      const c = countsNow()
+      return c.waiting + c.needs
     },
   }
 }

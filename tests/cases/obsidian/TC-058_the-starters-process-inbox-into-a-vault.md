@@ -22,7 +22,7 @@ tags: [obsidian, knowledge, ingest, skills, window]
 | # | Action | Expected Result |
 |---|--------|----------------|
 | 1 | `#obsidian:knowledge/acme-wiki/ingest` | The foot: "This vault has no ingest skill, so nothing can be prepared yet." with *Add the starter's process-inbox…* |
-| 2 | *Add the starter's process-inbox…* | The sheet: "Echo writes only .claude/skills/process-inbox/SKILL.md." and the skill's whole text (`name: process-inbox`, its description…) |
-| 3 | *Add process-inbox* | "process-inbox is in the vault: .claude/skills/process-inbox/SKILL.md."; *Prepare changes* is there; `cmp "$VAULTS/acme-wiki/.claude/skills/process-inbox/SKILL.md" plugins/obsidian/starter/twin/.claude/skills/process-inbox/SKILL.md && echo same` → `same` |
+| 2 | *Add the starter's process-inbox…* | The sheet: "Echo writes .claude/skills/process-inbox/ (SKILL.md and its companion prompts)." and the skill's whole text (`name: process-inbox`, its description…) |
+| 3 | *Add process-inbox* | "process-inbox is in the vault: .claude/skills/process-inbox/SKILL.md."; *Prepare changes* is there; `cmp "$VAULTS/acme-wiki/.claude/skills/process-inbox/SKILL.md" plugins/obsidian/starter/twin/.claude/skills/process-inbox/SKILL.md && echo same` → `same`; `meeting-note-writer.md` and `topic-compiler.md` are written alongside it |
 | 4 | `obs ingest_queue '{"id":"acme-wiki"}' \| grep -A3 '"skill"'`; `obs activity '{"id":"acme-wiki"}' \| grep -B2 -A3 process-inbox` | `skill` `{"name": "process-inbox", "path": ".claude/skills/process-inbox/SKILL.md", …}` — found without reading the folder again by hand; an activity line `by` "starter", `kind` "new" |
 | 5 | `obs ingest_skill '{"id":"acme-wiki"}'` | Fails "This vault already has a process-inbox skill"; the file as it was |

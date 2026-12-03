@@ -47,7 +47,7 @@ test('a ledger of before #772: every folder of a stamp is `call:<stamp>` — a c
   assert.equal(stampLedger(l), false, 'once')
 })
 
-const notesOf = (v) => filesIn(npath.join(v.root, 'knowledge/notes')).filter((p) => p !== 'README.md')
+const notesOf = (v) => filesIn(npath.join(v.root, 'knowledge/notes')).filter((p) => p !== 'README.md' && p !== 'INDEX.md')
 const recsOf = (w) => Object.keys(w.ctx.files).filter((k) => k.startsWith('calls/')).sort()
 
 test('a retitled call is the same call: its note isn\'t written twice, it is queued once, and prepared by its stamp as it is named now', async () => {
@@ -186,10 +186,10 @@ test('a page is read strictly: one not UTF-8 is shown as Echo reads it and not e
 // ── echo#776 + Rules #768: the twin's skills ──
 
 test('the twin\'s SKILL.md files pass Echo\'s skill_md_ok, as shipped and as the copy for every session', () => {
-  for (const n of ['twin', 'process-inbox']) {
+  for (const n of ['twin', 'twin-capture', 'kb-health', 'process-inbox']) {
     const md = read(PKG, `starter/twin/.claude/skills/${n}/SKILL.md`)
     assert.equal(skillMdProblem(md), null, n)
-    assert.equal(skillMdProblem(twinSkillText(md, { id: 'acme-twin', name: 'Acme -- twin <x>', root: '/Users/sam/Notes/Acme twin' }, 'acme-twin')), null, `${n} for every session`)
+    assert.equal(skillMdProblem(twinSkillText(md, { id: 'acme-twin', name: 'Acme -- twin <x>', root: '/Users/sam/Notes/Acme twin' }, 'acme-twin', n)), null, `${n} for every session`)
   }
   assert.ok(hiddenOk('.claude/skills/twin/SKILL.md') && hiddenOk('.gitignore') && hiddenOk('.obsidian/app.json'))
   // Echo #781: `.obsidian/<name>.json` at any depth under plain folders.
@@ -680,7 +680,7 @@ test('skill_md_ok as on Echo main (#784): the frontmatter ends only at a line `-
   assert.match(skillMdProblem('---\nname: x\ndescription: y\n'), /no closing/)
   assert.equal(skillMdProblem('---\nname: x\n---   \nbody\n'), null, 'trailing spaces after `---` end it')
   for (const md of ['~~~!\nid\n~~~', '```!\nid\n```', 'Run !$0', 'a\rb']) assert.ok(skillMdProblem(md), md)
-  for (const n of ['twin', 'process-inbox']) assert.equal(skillMdProblem(read(PKG, `starter/twin/.claude/skills/${n}/SKILL.md`)), null, n)
+  for (const n of ['twin', 'twin-capture', 'kb-health', 'process-inbox']) assert.equal(skillMdProblem(read(PKG, `starter/twin/.claude/skills/${n}/SKILL.md`)), null, n)
 })
 
 test('Install as the click\'s first round trip: the sheet\'s text reserved the name, so Echo is asked before the host; the host failing to record it takes the skill out again', async () => {

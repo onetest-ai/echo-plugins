@@ -5,7 +5,7 @@ meeting:
 tags: [meeting]
 participants: 
 duration: 
-source: 
+raw: []
 summary: ""
 ---
 
@@ -13,13 +13,17 @@ summary: ""
 
 ## TL;DR
 
+## Context
+
+## Knowledge
+
 ## Decisions
 
-## Action items
+## Plan
 
-| # | Task | Owner | Deadline |
-|---|------|-------|----------|
+## Action Items
 
-## Open questions
+| Owner | Action | Due |
+|-------|--------|-----|
 
-## Notes
+## Open Questions

@@ -196,7 +196,7 @@
   },
   {
    "id": "F-OB-39",
-   "title": "A call's page shows Knowledge in Echo's generic slots and promises nothing this version doesn't do: the chip (call.header) says saving minutes comes in a later version; the ⋯ menu's Save to Knowledge… opens the save sheet over the call saying so (call.menu, ctx.ui.sheet); no line while the minutes come (call.minutes); the host keeps where they would go (thread's vault, else client's, else the default; automatic; the call's profile) and the user's choice per call by its stamp",
+   "title": "A call's page shows Knowledge in Echo's generic slots before and after minutes exist: before minutes exist, the chip (call.header) and ⋯ menu open the pre-minutes Queue to Knowledge sheet (queue_call) and call.minutes shows the queued or auto destination; once minutes exist, the chip chooses or opens the saved note and ⋯ → Save to Knowledge… opens the save sheet over the call (ctx.ui.sheet); the host keeps where they go and the user's choice per call by its stamp",
    "priority": "high",
    "check": "agent"
   },
@@ -256,7 +256,7 @@
   },
   {
    "id": "F-OB-49",
-   "title": "The twin preset: a new vault in a new or empty folder from #677's 23 files (shipped in the plugin), name, owner and day filled in, its .gitignore, .claude/skills (twin, process-inbox — Markdown Echo checks runs nothing) and Obsidian's settings for knowledge/ (knowledge/.obsidian/*.json, Echo #781) written too, git init and one first commit of them all when asked, registered as twin@1 with commits on; anything an Echo refuses left out and said; the setting \"global\" keeps the twin skill out of the vault and offers it for the user's own Claude Code",
+   "title": "The twin preset: a new vault in a new or empty folder from the 32 Compiled Twin v2 files (shipped in the plugin), name, owner and day filled in, its .gitignore (tracking raw_inbox text sources while ignoring binaries), .claude/skills (twin, twin-capture, kb-health, process-inbox and companion prompts — Markdown Echo checks runs nothing), INDEX.md, GUIDE.md, LOG.md, registers/ and Obsidian's settings for knowledge/ (knowledge/.obsidian/*.json, Echo #781) written too, git init and one first commit of them all when asked, registered as twin@2 — your twin, the vault that was unset — with commits on; anything an Echo refuses left out and said; the setting \"global\" keeps the twin skill out of the vault and offers it for the user's own Claude Code",
    "priority": "high",
    "check": "agent"
   },
@@ -346,7 +346,7 @@
   },
   {
    "id": "F-OB-64",
-   "title": "The twin skill for every Claude Code session: the vault's Settings → Skills (or a new twin vault when the setting says global) shows the skill first, its paths absolute to the vault, and adds it to the user's own Claude Code only on their click (Install; Update…, Remove), never over a skill that is there already and not the plugin's, on test data only in the test's own Claude Code folder",
+   "title": "The twin skills (/twin, /twin-capture, /kb-health) for every Claude Code session: the vault's Settings → Skills (or a new twin vault when the setting says global) shows the skill first, its paths absolute to the vault, and adds it to the user's own Claude Code only on their click (Install; Update…, Remove), never over a skill that is there already and not the plugin's, on test data only in the test's own Claude Code folder",
    "priority": "high",
    "check": "agent"
   },
@@ -408,6 +408,24 @@
    "id": "F-OB-74",
    "title": "On an Echo that has plugins' offered commands (ctx.expose), the plugin offers its nine index reading commands (search, info, links, backlinks, resolve, tags, where, tasks, unresolved), each marked reads, with their arguments; on an older Echo they stay its own commands",
    "priority": "medium",
+   "check": "agent"
+  },
+  {
+   "id": "F-OB-75",
+   "title": "In your twin (the vault set as twin@2 — never a vault only laid out as one), runtime index healing prefers INDEX.md over a legacy stub CATALOG.md; Health checks in-scope pages against root INDEX.md and <folder>/INDEX.md links, leaves out its generated and reference files (INDEX.md, */INDEX.md, GUIDE.md, LOG.md, stub CATALOG.md, TAG_TAXONOMY.md, TERMS_TAXONOMY.md, registers/*.md, templates/*.md, README.md), checks required GUIDE.md properties (title, date, summary, tags), surfaces advisory topic_behind, topic_candidate, summary_too_long and missing_raw findings without collapsing the structural score, rebuilds INDEX.md, <folder>/INDEX.md, LOG.md (its first rebuild one line, not a line per page; a page it can't read never \"removed\") and registers/{DECISIONS,OPEN_QUESTIONS}.md deterministically via kb_index (refused on any other vault; no cleanPaths from a caller), compiles behind topic pages via compile_topic into Ingest review, one after another, and shows cached Health score pills in the switcher and Settings; Health on any other vault is as in 1.2 (its index.md pages, registers/, GUIDE.md and LOG.md are pages)",
+   "priority": "high",
+   "check": "agent"
+  },
+  {
+   "id": "F-OB-76",
+   "title": "Call automation into your twin and cross-app host commands: vaults_summary, set_default_vault (with first-vault auto-default in app mode and default-profile matching), queue_call (pre-minutes arming/disarming in queued-calls.json surfaced via call_knowledge and honoured on minutes_written; matched by its title only on the same day, both dates known; kept 180 days untouched — a skip or a call still without minutes too — compared as the local day of Echo's started_at), unified Meeting notes & transcripts settings card, and save_call_smart / upgraded save_minutes writing write-once verbatim transcripts to raw_inbox/<teams|echo>/<YYYY-MM-DD>-<slug>.<vtt|md> with YAML raw: links and zero inline transcript bloat, clamping summary <= 220 chars, inferring TAG_TAXONOMY + TERMS_TAXONOMY domain tags and related: topic links, deterministically updating INDEX.md, notes/INDEX.md, LOG.md, DECISIONS.md and OPEN_QUESTIONS.md in the same git commit, and optionally triggering background compile_topic runs through one queue per vault (no topic twice, one run at a time, waiting while the vault is busy, each checked first: still your twin, compiling still on) — the transcript in raw_inbox/ by default and the index, LOG and registers only in your twin",
+   "priority": "critical",
+   "check": "agent"
+  },
+  {
+   "id": "F-OB-77",
+   "title": "Your twin is a setting of one vault, never guessed from a vault's shape: set in the vault's Settings → Structure → Your twin (or `set {key: \"twin\", value: on|off}`), at most one vault at a time — setting it, or a new vault from the twin preset, unsets the vault that was and says which (in the row before, in an ask sheet, in the answer's `unmarked`); a vault laid out as a twin (INDEX.md in every folder, GUIDE.md, registers/) and not set is offered it there (\"This vault is laid out as a twin.\") and writes as any vault: no INDEX.md, registers or transcript in raw_inbox/ by itself; a vault that isn't laid out as one is asked first, saying what Echo will make (INDEX.md in each folder, registers/, LOG.md); unset, a twin@1 vault is twin@1 again; a mark that changes forgets the index log's baseline; a save in flight while unset writes no index; vaults_summary names it (`twinVaultId`, `isTwin`)",
+   "priority": "critical",
    "check": "agent"
   }
  ]

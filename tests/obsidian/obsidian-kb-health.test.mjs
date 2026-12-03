@@ -235,7 +235,7 @@ test('main.js has zero import statements and exports Twin v2 index & health func
   }
 })
 
-test('already-connected twin@2 vault with stub CATALOG.md heals at runtime and scores >= 90 both unconfirmed and confirmed', async () => {
+test('an already-connected vault laid out as a twin (stub CATALOG.md) is only offered as the twin; once set, it heals at runtime and scores >= 90 both unconfirmed and confirmed', async () => {
   const w = world()
   const dir = npath.join(w.base, 'existing-twin')
   seedTwinV2Vault(dir)
@@ -268,11 +268,19 @@ test('already-connected twin@2 vault with stub CATALOG.md heals at runtime and s
 
   const wReloaded = w
   const reloadedVault = JSON.parse(wReloaded.ctx.files['vaults.json']).find((x) => x.id === added.id)
-  assert.equal(obs.isTwinV2(reloadedVault, null, {
+  // Its shape only offers the setting: it isn't the twin until the user sets it, and nothing is written for it.
+  assert.equal(obs.isTwinV2(reloadedVault), false)
+  assert.equal(obs.looksTwinV2(reloadedVault, null, {
     read: (rel) => { try { return nfs.readFileSync(npath.join(root, rel), 'utf8') } catch { return null } },
     isFile: (rel) => { try { return nfs.statSync(npath.join(root, rel)).isFile() } catch { return false } },
     isDir: (rel) => { try { return nfs.statSync(npath.join(root, rel)).isDirectory() } catch { return false } },
   }), true)
+  const offered = await wReloaded.ctx.run('vault_settings', { id: added.id })
+  assert.deepEqual([offered.twin, offered.looks_twin, offered.twin_now], [false, true, null])
+  assert.equal((await wReloaded.ctx.run('kn', { id: added.id })).vaults.find((x) => x.id === added.id).looks_twin, true)
+  await assert.rejects(wReloaded.ctx.run('kb_index', { id: added.id }), /set as your twin/)
+  await wReloaded.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
+  assert.equal((await wReloaded.ctx.run('vault_settings', { id: added.id })).looks_twin, false)
 
   // 1. Unconfirmed (`structure: null`) health check: heals to INDEX.md, excludes article/ & structural files, Index = 20/20, score >= 90
   const hUnconfirmed = await wReloaded.ctx.run('health', { id: added.id })
@@ -314,6 +322,10 @@ test('kbIndexVault and kb_index deterministically generate INDEX.md, folder INDE
   w.folders.push(root)
 
   const added = await w.ctx.run('add', { root, name: 'KB Index Vault', anyway: true })
+
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
 
   // Write a new December note NOT yet in notes/INDEX.md, with Decisions & Open Questions (including resolved items)
   write(
@@ -419,6 +431,10 @@ test('Compiled Twin Health findings: topic_behind (including TERMS_TAXONOMY vari
 
   const added = await w.ctx.run('add', { root, name: 'Twin Findings', anyway: true })
 
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
+
   // Add a newer note matching FinOps topic via TERMS_TAXONOMY variant `LightLLM`, plus a >220 char summary and a missing raw .vtt
   const longSummary = 'This summary deliberately exceeds two hundred and twenty characters so Health surfaces a gentle advisory summary_too_long warning in Tidy without penalising the vault Properties category score or treating the property as absent from frontmatter.'
   assert.ok(longSummary.length > 220)
@@ -506,6 +522,10 @@ test('compile_topic runs Claude in copy mode with topic-compiler.md and produces
   w.folders.push(root)
 
   const added = await w.ctx.run('add', { root, name: 'Compile Vault', anyway: true })
+
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
   write(
     root,
     'knowledge/notes/2026-12-02-finops-q4.md',
@@ -569,7 +589,7 @@ test('kb_index enforces twin@2 guard, generated-header protection, symlink rejec
   const v1 = await w1.vault('Legacy Twin 1', { git: false })
   await assert.rejects(
     () => w1.ctx.run('kb_index', { id: v1.id }),
-    /Compiled Twin v2/i
+    /set as your twin/i
   )
 
   if (!hasGit) return t.skip('git not available')
@@ -586,6 +606,10 @@ test('kb_index enforces twin@2 guard, generated-header protection, symlink rejec
   gitOut(root, 'commit', '-m', 'Initial twin@2 seed')
 
   const added = await w.ctx.run('add', { root, name: 'Git Twin Safety', commit: true, anyway: true })
+
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
 
   // Hand-edit knowledge/topics/INDEX.md without the generated header and commit it as user content
   const handEditedTopicsIdx = '# Custom Curated Topics\n\nHand-written overview that must never be clobbered.\n'
@@ -704,6 +728,10 @@ test('health_finding on not_in_index in a twin@2 vault exposes kb_index with emp
   w.folders.push(root)
 
   const added = await w.ctx.run('add', { root, name: 'Finding Vault', anyway: true })
+
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
   write(
     root,
     'knowledge/notes/2026-12-02-unindexed.md',
@@ -738,6 +766,10 @@ test('Sec #2 + M3: kbIndexVault and extractRegisters escape hostile Markdown lin
   w.folders.push(root)
 
   const added = await w.ctx.run('add', { root, name: 'Sec Escape Vault', anyway: true })
+
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
   const evilTitle = '[Q4] Sync](https://evil.example)'
   write(
     root,

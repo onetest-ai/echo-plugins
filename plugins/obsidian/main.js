@@ -116,7 +116,7 @@ export function agentPart(vaults) {
 //  overrides: {pages, index, notes, naming, templates, sources},
 //  structure: 'confirmed' | null — whether the detected pages, sources and templates folders apply (see `vaultPath`),
 //  minutes: {mode: auto | ask | off, tag, transcript, chat}, commit, ingest: {skill, calls, mail: off | add | prepare},
-//  template: "twin@2" | "twin@1" | null}
+//  template: "twin@2" (the user's twin: set by them, one vault at most) | "twin@1" | null}
 
 export const SCHEMA = 1
 export const MINUTES = ['auto', 'ask', 'off']
@@ -193,7 +193,11 @@ export function migrateVaults(list) {
   const ok = before.filter((r) => r && typeof r.id === 'string' && r.id && typeof r.root === 'string' && r.root)
   // Changed: a record of an earlier version (no `schema`), or one that can't be kept — never a record of this version
   // whose keys only come in another order.
-  return { vaults: ok.map(normalizeVault), changed: ok.length !== before.length || ok.some((r) => r.schema !== SCHEMA) }
+  const vaults = ok.map(normalizeVault)
+  // One twin at most (two made from the twin preset before it moved the mark): the first one keeps it.
+  let twins = 0
+  for (const v of vaults) if (v.template === 'twin@2' && twins++) v.template = null
+  return { vaults, changed: ok.length !== before.length || ok.some((r) => r.schema !== SCHEMA) || twins > 1 }
 }
 
 /** A vault's id: its name in lowercase words with dashes, `-2`, `-3`… past the ones taken. */
@@ -268,6 +272,11 @@ export function setVaultKey(v, key, value, known = {}) {
       break
     case 'chat': out.minutes.chat = onOff(text); break
     case 'commit': out.commit = onOff(text); break
+    // The user's twin (one vault at most: the caller unmarks the one that was): off leaves a `twin@1` vault as it was.
+    case 'twin':
+      if (onOff(text)) out.template = TWIN
+      else if (out.template === TWIN) out.template = null
+      break
     case 'ingest.skill': {
       const n = text.trim()
       if (n && known.skills && !known.skills.includes(n)) throw new Error(`this vault has no skill “${n}”`)
@@ -3797,11 +3806,19 @@ const kbLabel = (s) => oneLine(s).replace(/[\\[\]]/g, '\\$&')
 const kbInline = (s) => mdText(oneLine(s)).replace(/>/g, '\\>')
 const kbEscapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Detect whether vault `v` uses the Compiled Twin v2 layout (`INDEX.md` + `<folder>/INDEX.md`, `GUIDE.md`, `registers/`),
- *  including already-connected vaults whose saved `detected.index` still points at a 5-line stub `CATALOG.md`. */
-export function isTwinV2(v, ix = null, io = null) {
+/** Whether vault `v` is the user's twin (Compiled Twin v2): only the stored setting (`template: "twin@2"`, set from
+ *  the vault's Settings → Your twin, `set {key: "twin"}`, or by the twin preset) — never guessed from the vault's shape.
+ *  It alone switches on what Echo writes by itself there (INDEX.md in every folder, registers, LOG.md) and the
+ *  transcript in `raw_inbox/`. One vault at most is the twin. */
+export function isTwinV2(v) {
+  return !!v && typeof v === 'object' && v.template === TWIN
+}
+
+/** Whether vault `v` is laid out as a Compiled Twin v2 (`INDEX.md` + `<folder>/INDEX.md`, `GUIDE.md`, `registers/`, or
+ *  a saved `detected.index` still pointing at a stub `CATALOG.md`) — used only to offer the setting in its Settings;
+ *  nothing is written because of it. */
+export function looksTwinV2(v, ix = null, io = null) {
   if (!v || typeof v !== 'object') return false
-  if (v.template === 'twin@2' || v.starter === 'twin@2') return true
   const pf = (v.overrides && typeof v.overrides.pages === 'string' && v.overrides.pages)
     || (v.detected && typeof v.detected.pages === 'string' ? v.detected.pages : '')
   const idxRel = relJoin(pf, 'INDEX.md')
@@ -3840,7 +3857,7 @@ export function isTwinV2(v, ix = null, io = null) {
  *  in Compiled Twin v2 vaults (even when `structure` isn't confirmed yet), else falls back to `vaultPath(v, 'index')`. */
 export function effectiveVaultIndex(v, ix = null, io = null) {
   if (v && v.overrides && typeof v.overrides.index === 'string' && v.overrides.index) return v.overrides.index
-  if (isTwinV2(v, ix, io)) {
+  if (isTwinV2(v)) {
     const pf = vaultPath(v, 'pages') || (v && v.detected && v.detected.pages) || ''
     const idxRel = relJoin(pf, 'INDEX.md')
     if (!io || !io.isFile || io.isFile(idxRel)) return idxRel
@@ -3879,7 +3896,7 @@ export function indexListedPaths(v, ix, io = null) {
   const byP = new Map(pages.map((p) => [p.path, p]))
   const known = new Set(byP.keys())
   const r = makeResolver([...known])
-  const twinV2 = isTwinV2(v, ix, io)
+  const twinV2 = isTwinV2(v)
   const pf = vaultPath(v, 'pages')
   const knPrefix = pf ? '' : ((twinV2 && v && v.detected && v.detected.pages) || '')
   const sources = []
@@ -4302,7 +4319,7 @@ export async function kbIndexVault(ctx, v, ix = null, opts = {}) {
     isFile: (rel) => { try { const st = ctx.fs.stat(v.root, rel); return !!st && st.kind === 'file' && st.real != null } catch { return false } },
     isDir: (rel) => { try { const st = ctx.fs.stat(v.root, rel); return !!st && st.kind === 'dir' && st.real != null } catch { return false } },
   }
-  if (!isTwinV2(v, ix, io)) throw new Error('kb_index applies only to Compiled Twin v2 vaults')
+  if (!isTwinV2(v)) throw new Error('kb_index applies only to the vault set as your twin')
 
   const knDir = vaultPath(v, 'pages') || (v && v.detected && v.detected.pages) || ''
   const skipDirs = ['sources', 'templates']
@@ -5041,10 +5058,22 @@ export function apply(ctx) {
       if (!st || st.real == null) throw new Error(`“${value}” isn't in this vault`)
       if (st.kind !== want) throw new Error(`“${value}” isn't a ${want === 'file' ? 'file' : 'folder'}`)
     }
-    next = change((vs) => { const i = vs.findIndex((x) => x.id === id); if (i < 0) throw new Error('no such vault'); vs[i] = setVaultKey(vs[i], key, value, known); return vs[i] })
-    if (OVERRIDES.includes(key)) invalidateIndex(id)
+    // The twin is one vault: setting it here unmarks the one that was (named in the answer: `unmarked`).
+    const unmarked = []
+    next = change((vs) => {
+      const i = vs.findIndex((x) => x.id === id)
+      if (i < 0) throw new Error('no such vault')
+      vs[i] = setVaultKey(vs[i], key, value, known)
+      if (key === 'twin' && isTwinV2(vs[i])) {
+        for (const o of vs) if (o.id !== id && isTwinV2(o)) { o.template = null; unmarked.push({ id: o.id, name: o.name }) }
+      }
+      return vs[i]
+    })
+    if (OVERRIDES.includes(key) || key === 'twin') invalidateIndex(id)
+    for (const o of unmarked) invalidateIndex(o.id)
+    if (key === 'twin') ctx.log(`twin: ${isTwinV2(next) ? `${id} is the twin${unmarked.length ? `, ${unmarked.map((o) => o.id).join(', ')} no longer` : ''}` : `${id} is no longer the twin`}`)
     publish()
-    return next
+    return key === 'twin' ? { ...next, unmarked } : next
   })
   // The vault a call's minutes go to when neither its thread nor its client has one of its own (null: none).
   const setDefaultVaultId = (id) => {
@@ -5516,12 +5545,11 @@ export function apply(ctx) {
     isFile: (rel) => { const st = statSafe(v, rel); return !!st && st.kind === 'file' && st.real != null },
     isDir: (rel) => { const st = statSafe(v, rel); return !!st && st.kind === 'dir' && st.real != null },
   })
-  const isTwinV2Now = (v, ix = null) => isTwinV2(v, ix, vaultIo(v))
   const effectiveIndexRel = (v, ix = null) => effectiveVaultIndex(v, ix, vaultIo(v))
   const indexPageOf = (v, ix = null) => { const i = effectiveIndexRel(v, ix); return i ? toPageRel(v, i) : null }
   // The pages the checks look at, and the index should list: not the index itself, a taxonomy or structural file.
   const inScopeOf = (v, ix = null) => {
-    const twinV2 = isTwinV2Now(v, ix)
+    const twinV2 = isTwinV2(v)
     const pf = vaultPath(v, 'pages')
     const knPrefix = pf ? '' : ((twinV2 && v.detected && v.detected.pages) || '')
     const ip = indexPageOf(v, ix)
@@ -5904,7 +5932,7 @@ export function apply(ctx) {
       text = `---\ntitle: ${yamlScalar(name)}\ndate: ${ymd(now)}\ntags: []\nsource: \nsummary: ""\n---\n\n# ${name}\n`
     }
     // The index by its real name too (git's and the commit's paths are real ones).
-    const twinV2 = isTwinV2Now(v)
+    const twinV2 = isTwinV2(v)
     const index = (() => { const i = vaultPath(v, 'index'); if (!i) return null; const st = statSafe(v, i); return st && st.kind === 'file' && st.real != null ? st.real : null })()
     const dirty = v.commit ? await dirtyOf(v, !twinV2 && index ? [rel, index] : [rel]) : { paths: new Set(), why: null }
     try { ctx.fs.write(v.root, rel, text, { createNew: true }) } catch (e) {
@@ -6046,7 +6074,7 @@ export function apply(ctx) {
   }
   // A vault's health, read-only (checks.rs `run`), from the index and the vault.
   const checksOf = async (v, ix) => {
-    const twinV2 = isTwinV2Now(v, ix)
+    const twinV2 = isTwinV2(v)
     const pf = vaultPath(v, 'pages')
     const knPrefix = pf ? '' : ((twinV2 && v.detected && v.detected.pages) || '')
     const knDir = pf || knPrefix
@@ -6161,17 +6189,18 @@ export function apply(ctx) {
     return m.transcript ? 'inline' : 'none'
   }
   const effectiveCompileTopics = (v) => Boolean(v && v.minutes && (v.minutes.compile_topics ?? v.minutes.compileTopics))
-  const vaultSchemaOf = (v, there = folderThere(v), ix = null) => {
-    const twinV2 = there ? isTwinV2Now(v, ix) : v.template === TWIN
-    return twinV2 ? 'twin@2' : (v.template === 'twin@1' || v.starter === 'twin@1' ? 'twin@1' : 'obsidian')
-  }
-  const vaultValue = (v, there, git, def, defVaultId = null) => {
-    const twinV2 = there ? isTwinV2Now(v) : v.template === TWIN
+  // A vault's kind as the user set it (never its shape): `twin@2` (the user's twin), `twin@1`, or `obsidian`.
+  const vaultSchemaOf = (v) => (isTwinV2(v) ? 'twin@2' : (v.template === 'twin@1' ? 'twin@1' : 'obsidian'))
+  // Laid out as a twin and not set as one: the vault's Settings offer it (nothing is written until the user sets it).
+  const looksTwinNow = (v, there = folderThere(v)) => !isTwinV2(v) && !!there && looksTwinV2(v, indexes.get(v.id) || null, vaultIo(v))
+  const vaultValue = (v, there, git, def, defVaultId = null, shownId = null) => {
+    const twinV2 = isTwinV2(v)
     return {
       ...v, profile: v.profile || def, available: there, git, read_only: hiddenText(v.root), given: givenNow(v),
       pages: v.detected && typeof v.detected.md_files === 'number' ? v.detected.md_files : null,
       health_score: cachedHealthScore(v),
       twin_v2: twinV2,
+      looks_twin: v.id === shownId ? looksTwinNow(v, there) : false,
       transcript_mode: effectiveTranscriptMode(v, twinV2),
       compile_topics: effectiveCompileTopics(v),
       is_default: defVaultId === v.id,
@@ -6186,9 +6215,10 @@ export function apply(ctx) {
     const defId = rawDef && vs.some((x) => x.id === rawDef) ? rawDef : null
     return {
       defaultVaultId: defId,
+      twinVaultId: (vs.find((x) => isTwinV2(x)) || {}).id || null,
       vaults: vs.map((v) => {
         const there = available(v)
-        const schema = vaultSchemaOf(v, there)
+        const schema = vaultSchemaOf(v)
         const twinV2 = schema === 'twin@2'
         return {
           id: v.id,
@@ -6196,6 +6226,7 @@ export function apply(ctx) {
           root: v.root,
           available: there,
           schema,
+          isTwin: twinV2,
           pagesDir: vaultPath(v, 'pages'),
           healthScore: cachedHealthScore(v),
           minutesMode: (v.minutes && v.minutes.mode) || 'ask',
@@ -6220,7 +6251,7 @@ export function apply(ctx) {
       const there = folderThere(v)
       const g = there && v.id === id ? await gitNow(v) : { git: null, installed: true }
       if (!g.installed) installed = false
-      const row = vaultValue(v, there, g.git, p.default, defVaultId)
+      const row = vaultValue(v, there, g.git, p.default, defVaultId, id)
       // The shown vault's pages as Echo's index holds them now (a page Echo or the user added since it was connected).
       const held = v.id === id ? indexes.get(v.id) : null
       if (held && held.pf === vaultPath(v, 'pages')) row.pages = held.recs.size
@@ -6296,7 +6327,8 @@ export function apply(ctx) {
       default_global_name: defaultGlobalSkillName(v, sk),
     }))
     return {
-      vault: { id: v.id }, skills, has_twin: skills.some((k) => k.name === 'twin' && k.kind !== 'agents'), global_twin: gSkills.twin || null, global_twin_name: v.id.includes('twin') ? v.id : `${v.id}-twin`, twin_skills: twinSkills, twin_made: v.template === TWIN || v.template === 'twin@1',
+      vault: { id: v.id }, twin: isTwinV2(v), looks_twin: looksTwinNow(v), twin_now: (() => { const o = load().find((x) => x.id !== v.id && isTwinV2(x)); return o ? { id: o.id, name: o.name } : null })(),
+      skills, has_twin: skills.some((k) => k.name === 'twin' && k.kind !== 'agents'), global_twin: gSkills.twin || null, global_twin_name: v.id.includes('twin') ? v.id : `${v.id}-twin`, twin_skills: twinSkills, twin_made: v.template === TWIN || v.template === 'twin@1',
       tags: taxText != null ? allowedTags(taxText).length : null, terms: null, tag_file: tagTax, meeting_tag: meetingTag(v.minutes.tag, taxText),
       index_bytes: ist && ist.kind === 'file' ? ist.size : 0, pages: typeof d.md_files === 'number' ? d.md_files : null, cache_bytes: null,
       past: (() => { try { return pastCountOf(v) } catch { return null } })(), templates,
@@ -6391,7 +6423,7 @@ export function apply(ctx) {
   // word; `ai`: an AI check's quotes and fix) stays here.
   const pub = (f) => { const { subject, ai, ...rest } = f; return rest }
   const findingsOf = async (v, ix) => {
-    const twinV2 = isTwinV2Now(v, ix)
+    const twinV2 = isTwinV2(v)
     const c = await checksOf(v, ix)
     const at = (p) => toVaultRel(v, p)
     const shown = (p) => toPageRel(v, p) ?? p
@@ -6546,7 +6578,7 @@ export function apply(ctx) {
     } catch (e) { ctx.log(`health of ${v.id}: ${(e && e.message) || e}`) }
     const out = {
       findings: findings.map(pub), ignored: ignored.map(pub), score, history, ai: st.ai, lint: lintSummary(v),
-      rev: ix.rev, pages: scope, twin_v2: isTwinV2Now(v, ix), ...pg(v),
+      rev: ix.rev, pages: scope, twin_v2: isTwinV2(v), ...pg(v),
     }
     // Kept with the state as it is after today's point (its own write isn't a change).
     healthHeld.set(v.id, { key: healthKey(v, ix), out })
@@ -6641,7 +6673,7 @@ export function apply(ctx) {
       else if (f.kind === 'dead_row') c = near(link()) ? 'to' : 'remove'
       else if (f.kind === 'no_props') c = 'props'
       else if (f.kind === 'not_in_index') {
-        if (isTwinV2Now(v, ix)) throw new Error('Rebuild the index to include this page')
+        if (isTwinV2(v)) throw new Error('Rebuild the index to include this page')
         c = 'row'
       }
       else if (f.kind === 'unknown_tag') throw new Error('Pick a tag the taxonomy allows')
@@ -6657,7 +6689,7 @@ export function apply(ctx) {
     if (f.kind === 'broken' && c === 'create') throw new Error('A new page is made with New page')
     if (f.kind === 'no_props' && c === 'props') return [c, [{ op: 'prepend', text: propertiesText(path, text, nameDate(path) || await firstCommitDay(v, path)) }], false]
     if (f.kind === 'not_in_index' && c === 'row') {
-      if (isTwinV2Now(v, ix)) throw new Error('Rebuild the index to include this page')
+      if (isTwinV2(v)) throw new Error('Rebuild the index to include this page')
       const rel = f.subject.rels[0]
       const pt = readSafe(v, rel)
       if (pt === null) throw new Error(`${rel} can't be read`)
@@ -6703,7 +6735,7 @@ export function apply(ctx) {
     }
     if (f.by === 'ai') return f.fixable ? [c('ai', 'The change the AI check suggests')] : []
     if (f.kind === 'no_props') return [c('props', 'Add a title, a date and tags')]
-    if (f.kind === 'not_in_index') return isTwinV2Now(v, ix) ? [] : [c('row', 'Add its row to the index')]
+    if (f.kind === 'not_in_index') return isTwinV2(v) ? [] : [c('row', 'Add its row to the index')]
     if (f.kind === 'unknown_tag') {
       const t = tagTaxonomy((v.detected && v.detected.taxonomies) || [])
       const text = t ? readSafe(v, t) : null
@@ -6788,7 +6820,7 @@ export function apply(ctx) {
     const v = vaultOf(id)
     const ix = await index(v)
     const f = await findingByKey(v, ix, key)
-    const twinKbIndex = f.kind === 'not_in_index' && isTwinV2Now(v, ix)
+    const twinKbIndex = f.kind === 'not_in_index' && isTwinV2(v)
     let fix
     if (twinKbIndex) fix = { choice: null }
     else { try { fix = fixValue(await fixOf(v, ix, f, choice || null)) } catch (e) { fix = { choice: choice || null, error: errText(e) } } }
@@ -7357,7 +7389,7 @@ export function apply(ctx) {
         trMode = m0
       } else if (ids.length) {
         const v0 = vs.find((x) => x.id === ids[0])
-        trMode = v0 ? effectiveTranscriptMode(v0, available(v0) ? isTwinV2Now(v0) : v0.template === TWIN) : 'raw_link'
+        trMode = v0 ? effectiveTranscriptMode(v0, isTwinV2(v0)) : 'raw_link'
       }
     }
     const comp = compileTopics != null
@@ -7944,7 +7976,7 @@ export function apply(ctx) {
       const keys = raw === null ? [] : personConflicts(raw, propsOf(p, threads))
       if (keys.length || !o.recreate) { out.theirs.push({ key: p.key, path: pl.rel, name: oneLine(p.name || p.key), keys }); plan.delete(p.key) }
     }
-    const twinV2 = isTwinV2Now(v)
+    const twinV2 = isTwinV2(v)
     const indexRel = (() => { const i = vaultPath(v, 'index'); if (!i) return null; const st = statSafe(v, i); return st && st.kind === 'file' && st.real != null ? st.real : null })()
     const logRel = logOf(v)
     const cands = [...[...plan.values()].map((x) => x.rel), ...(twinV2 ? [] : [indexRel, logRel])].filter((p) => p && !(o.checked && o.checked.has(p)))
@@ -8119,7 +8151,7 @@ export function apply(ctx) {
     if (!available(v)) throw new Error(`the vault's folder isn't there: ${v.root}`)
     if (hiddenText(v.root)) throw new Error(hiddenText(v.root))
     const manual = !!how.manual
-    const twinV2 = isTwinV2Now(v)
+    const twinV2 = isTwinV2(v)
     const trMode = resolveTranscriptModeForSave(v, twinV2, how)
     const needTranscript = trMode !== 'none'
     const chat = how.chat != null ? !!how.chat : v.minutes.chat
@@ -9008,7 +9040,7 @@ export function apply(ctx) {
   own('minutes_preview', async ({ call: c, vault, id, stem }) => {
     const call = callId(c)
     const v = find(load(), vault || id)
-    const twinV2 = available(v) ? isTwinV2Now(v) : v.template === TWIN
+    const twinV2 = isTwinV2(v)
     const trMode = effectiveTranscriptMode(v, twinV2)
     const src = source(call, { transcript: trMode !== 'none', chat: false })
     let rawPreviewPath = null
@@ -9301,10 +9333,13 @@ export function apply(ctx) {
       } catch (e) { gitState = /isn't installed/.test(errText(e)) ? 'no git' : `skipped: ${errText(e)}` }
     }
     let wasEmpty = false
+    // The new vault is the user's twin (one vault at most): the one that was is unmarked, named in the answer.
+    const unmarked = []
     const id = change((vs) => {
       const p2 = folderProblem(picked, vs, dataDir())
       if (p2) throw new Error(p2)
       wasEmpty = vs.length === 0
+      for (const o of vs) if (isTwinV2(o)) { o.template = null; unmarked.push({ id: o.id, name: o.name }) }
       const v = normalizeVault({ schema: SCHEMA, id: uniqueId(name, vs.map((x) => x.id)), name, root: picked, state: 'analysing', added_at: new Date().toISOString(), structure: 'confirmed', commit: gitState === 'committed', template: TWIN, minutes: { mode } })
       vs.push(v)
       return v.id
@@ -9322,7 +9357,8 @@ export function apply(ctx) {
     const skills = where === 'global'
       ? { where, in_vault: inVault, offer: 'twin', why: null }
       : { where, in_vault: inVault, offer: null, why: inVault.includes(TWIN_SKILL) ? null : (leftOut.find((x) => x.path === TWIN_SKILL) || {}).why || null }
-    return { id, vault: { id, name }, root: picked, git: gitState, written: written.length, left_out: leftOut, skills }
+    for (const o of unmarked) invalidateIndex(o.id)
+    return { id, vault: { id, name }, root: picked, git: gitState, written: written.length, left_out: leftOut, skills, unmarked }
   })
 
   // ── the activity's step-4 commands (seam.js names them; view.js draws their answers, as #17's routes answered) ──
@@ -9346,7 +9382,7 @@ export function apply(ctx) {
     const defId = rawDef && vs.some((x) => x.id === rawDef) ? rawDef : null
     const vaults = vs.map((v) => {
       const there = available(v)
-      const schema = vaultSchemaOf(v, there)
+      const schema = vaultSchemaOf(v)
       const twinV2 = schema === 'twin@2'
       return {
         id: v.id,

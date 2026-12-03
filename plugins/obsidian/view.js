@@ -892,7 +892,7 @@ export async function createKnowledge(ctx, hooks = {}) {
     const twinEntries = Array.isArray(x.twin_skills) && x.twin_skills.length
       ? x.twin_skills
       : [{ skill: 'twin', has_in_vault: !!x.has_twin, global_name: x.global_twin || null, default_global_name: x.global_twin_name || '' }]
-    const twinRow = twinEntries.map((tk) => {
+    const twinSkillRows = twinEntries.map((tk) => {
       const sk = tk.skill
       const gName = tk.global_name
       const defName = tk.default_global_name || (sk === 'twin' ? x.global_twin_name : sk) || sk
@@ -902,6 +902,11 @@ export async function createKnowledge(ctx, hooks = {}) {
         ? row(`Use /${esc(sk)} from any Claude Code session${gName ? ` <span class="tag ok">installed as /${esc(gName)}</span>` : ''}`, gName ? `In <code>~/.claude/skills/${esc(gName)}/</code> — your own Claude Code. Sessions on other AI profiles don't see it.` : `A copy of this vault's ${esc(label)} with its paths, in <code>~/.claude/skills/${esc(defName)}/</code> — shown first, yours to remove.`, gName ? `<button class="btn sm" data-kn="twin-global-ask" data-skill="${esc(sk)}">Update…</button><button class="btn ghost sm" data-kn="twin-remove" data-skill="${esc(sk)}">Remove</button>` : `<button class="btn sm" data-kn="twin-global-ask" data-skill="${esc(sk)}">Install…</button>`)
         : row(`${esc(sk)} <span class="tag acc">Echo starter</span>`, starterBlurb[sk] || starterBlurb.twin, `<button class="btn sm" data-kn="twin-add" data-skill="${esc(sk)}"${s.busy.twin ? ' disabled' : ''}>Add…</button>`)
     }).join('')
+    // Your twin: a setting of the vault (one vault at most), never guessed from its shape — offered when it looks like one.
+    const was = x.twin_now
+    const twinRow = x.twin
+      ? row('Your twin', 'Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here, and keeps transcripts in <code>raw_inbox/</code>.', `<button class="sw on" role="switch" aria-checked="true" data-kn="twin-set" data-on="0" aria-label="Your twin"${s.busy.twinset ? ' disabled' : ''}></button>`, 'kn-set-twin')
+      : row('Your twin', `${x.looks_twin ? '<b>This vault is laid out as a twin.</b> ' : ''}Set it as your twin and Echo keeps its <code>INDEX.md</code> files, registers and <code>LOG.md</code> up to date as it writes here; until then it writes only the notes.${was ? ` <span class="warn">${esc(was.name)} is your twin now — it stops being one.</span>` : ''}`, `<button class="btn ${x.looks_twin ? 'primary' : 'ghost'} sm" data-kn="twin-set" data-on="1"${s.busy.twinset ? ' disabled' : ''}>Set as your twin</button>`, 'kn-set-twin')
     const g = v.git
     const profiles = (typeof ai === 'function' ? ai().profiles : []) || []
     // Settings → Ingest (K15-03): the vault's skill, or the one Echo finds; Ask's Research (D39).
@@ -912,6 +917,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       ${hooks.about ? hooks.about(v) : ''}
       <section class="set-sec" id="vs-structure"><h3>Structure</h3>${v.structure === 'confirmed' ? '' : `<div class="kn-warn kn-structure-b"><span class="grow"><b>Echo found this vault's shape and doesn't use it yet.</b> ${d.pages ? `Its pages look to be in <code>${esc(d.pages)}/</code>${d.sources ? `, its sources in <code>${esc(d.sources)}/</code>` : ''}${d.templates ? `, its templates in <code>${esc(d.templates)}/</code>` : ''}; until` : 'Until'} you confirm it, Echo reads the whole folder as pages, as Obsidian vaults 0.8 did. Changing a folder below confirms it too.</span><button class="btn primary sm" data-kn="confirm-structure"${s.busy.structure ? ' disabled' : ''}>${s.busy.structure ? 'Confirming…' : 'Confirm the structure'}</button></div>`}<div class="set-card">
         ${row('Name', '', `<input class="set-in" data-kn-set="name" value="${esc(v.name)}" aria-label="The vault's name">`)}
+        ${twinRow}
         ${change('pages', 'Pages live in', P.pages === '' ? '(the folder itself)' : P.pages, d.obsidian ? 'Obsidian opens this folder.' : '')}
         ${change('index', 'Index', P.index, x.index_bytes ? `${kb(x.index_bytes)}${x.index_bytes > 60000 ? ' — large: Claude searches it rather than reading it whole' : ''}` : '')}
         ${change('notes', 'Meeting notes', P.notes, d.notes_count != null ? `${many(d.notes_count, 'note')}, named <code>${esc(P.naming || '{date}-{slug}.md')}</code>` : '')}
@@ -922,7 +928,7 @@ export async function createKnowledge(ctx, hooks = {}) {
         ${row('Default vault for meetings', 'Unrouted calls and Teams meetings land here when no thread or client vault is set.', `<button class="btn ${isDef ? 'sm kn-def-on' : 'ghost sm'}" data-kn="set-default-vault" data-on="${isDef ? '0' : '1'}" aria-pressed="${isDef}"${s.busy.defvault ? ' disabled' : ''}>${isDef ? 'Default for meetings ✓' : 'Make default for meetings'}</button>`)}
         ${row('Save each call\'s minutes here', 'After Echo writes them. Calls recorded with another AI profile are never saved here by themselves.', sel('minutes', [['auto', 'Automatically'], ['ask', 'Only when selected'], ['off', 'Off']], m.mode))}
         ${row('Transcript storage', 'Verbatim transcripts in <code>raw_inbox/</code> stay write-once and link via YAML <code>raw:</code> without bloating the note body.', sel('transcript_mode', [['raw_link', 'Verbatim in raw_inbox/ + raw: link'], ['inline', 'Inline in note'], ['none', 'Notes only']], trMode))}
-        ${row('Index, Registers &amp; Topics', 'Deterministic 0-token sync updates <code>INDEX.md</code>, <code>notes/INDEX.md</code>, <code>LOG.md</code> and registers; auto-compile runs Claude in the background when topics match.', sel('compile_topics', [['false', 'Update INDEX.md & Registers + flag behind topics'], ['true', 'Also auto-compile behind topic pages']], compTopics))}
+        ${!v.twin_v2 ? '' : row('Index, Registers &amp; Topics', 'Deterministic 0-token sync updates <code>INDEX.md</code>, <code>notes/INDEX.md</code>, <code>LOG.md</code> and registers; auto-compile runs Claude in the background when topics match.', sel('compile_topics', [['false', 'Update INDEX.md & Registers + flag behind topics'], ['true', 'Also auto-compile behind topic pages']], compTopics))}
         ${row('As', `<code>${esc(P.notes || 'notes')}/${esc(P.naming || '{date}-{slug}.md')}</code> · a row in <code>${esc((P.index || 'the index').split('/').pop())}</code> · client and thread in the properties · tag`, `<input class="set-in sm" data-kn-set="tag" value="${esc(x.meeting_tag)}" aria-label="The tag meeting notes get">`)}
         ${row('Also include', 'The transcript and the meeting chat stay in Echo unless you add them.', `<label class="kn-check"><input type="checkbox" data-kn-set="transcript"${trMode !== 'none' ? ' checked' : ''}> Transcript</label><label class="kn-check"><input type="checkbox" data-kn-set="chat"${m.chat ? ' checked' : ''}> Chat</label>`)}
         ${row('Preview', 'How a call lands here: the newest call\'s note and its index row. Nothing is written.', '<button class="btn ghost sm" data-kn="sample">Preview…</button>')}
@@ -947,7 +953,7 @@ export async function createKnowledge(ctx, hooks = {}) {
       <section class="set-sec" id="vs-skills"><h3>Skills</h3><div class="set-card">
         ${skills.map(skillRow).join('') || row('No skills', 'Skills in <code>.claude/skills</code> or <code>.claude/commands</code> appear here.', '')}
         ${agents.length ? row(`${agents.length} for other agents`, `${agents.map((k) => esc(k.name)).join(' · ')} — in <code>.agents/skills/</code>`, '') : ''}
-        ${twinRow}
+        ${twinSkillRows}
       </div></section>
       <section class="set-sec" id="vs-checks"><h3>Checks</h3><div class="kn-info">${IC.info}<span>Checks are in <button class="kn-lnk" data-kn="tab" data-kn-tab="health">Health</button>.</span></div></section>
       <section class="set-sec" id="vs-git"><h3>Git & AI</h3><div class="set-card">
@@ -2920,6 +2926,23 @@ export async function createKnowledge(ctx, hooks = {}) {
       case 'hl-lint-stop': return stopLint()
       case 'hl-lint-ok': { const ai = (hl().data || {}).ai; if (ai) { s.lintSeen = { ...(s.lintSeen || {}), [s.vault]: ai.run }; render() } return focusOn('#kn-hl-lint', '.kn-fi.on') }
       case 'set-bool': return setVault(d.key, d.val)
+      case 'twin-set': {
+        if (!v) return
+        const on = d.on === '1'
+        const go = async () => {
+          try {
+            const r = await run('kn_set', { id: v.id, key: 'twin', value: on ? 'on' : 'off' }, 'twinset')
+            const gone = (r.unmarked || []).map((o) => o.name)
+            await load()
+            await loadSettings()
+            render()
+            done(on ? `${v.name} is your twin${gone.length ? `; ${gone.join(', ')} no longer is` : ''}.` : `${v.name} is no longer your twin.`)
+          } catch (err) { say(String(err.message || err)) }
+        }
+        const was = (s.settings || {}).twin_now
+        if (on && was) return askFirst(`Set ${v.name} as your twin?`, `${was.name} stops being your twin: Echo no longer updates its index, registers and log by itself.`, 'Set as your twin', go)
+        return go()
+      }
       case 'set-default-vault': {
         if (!v) return
         const wantId = d.on === '1' ? v.id : ''

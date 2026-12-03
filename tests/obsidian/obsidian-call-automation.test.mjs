@@ -122,7 +122,19 @@ test('(a) vaults_summary, set_default_vault, first-vault auto-default in app mod
   const v1 = await w.vault('Primary Twin', { minutes: 'auto' })
   const v2 = await w.vault('Secondary Vault', { minutes: 'ask' })
 
+  // One twin per person: the second vault made from the twin preset took the mark from the first.
+  assert.deepEqual(v2.unmarked, [{ id: v1.id, name: 'Primary Twin' }])
+  const sum0 = await w.ctx.run('vaults_summary', {})
+  assert.equal(sum0.twinVaultId, v2.id)
+  assert.equal(sum0.vaults.find((x) => x.id === v1.id).schema, 'obsidian')
+  // Set back on the first from its Settings (`set {key: 'twin'}`): the second is unmarked.
+  const marked = await w.ctx.run('set', { id: v1.id, key: 'twin', value: 'on' })
+  assert.equal(marked.template, 'twin@2')
+  assert.deepEqual(marked.unmarked, [{ id: v2.id, name: 'Secondary Vault' }])
+
   const sum1 = await w.ctx.run('vaults_summary', {})
+  assert.equal(sum1.twinVaultId, v1.id)
+  assert.equal(sum1.vaults.find((x) => x.id === v2.id).schema, 'obsidian')
   assert.equal(sum1.defaultVaultId, v1.id, 'first vault auto-selected as default in app mode')
   assert.equal(sum1.vaults.length, 2)
   const sv1 = sum1.vaults.find((x) => x.id === v1.id)
@@ -301,6 +313,10 @@ test('(c) & (d) Twin v2 smart save: raw_inbox/teams/*.vtt, raw: link, summary <=
   gitOut(root, 'commit', '-q', '-m', 'Initial twin@2 vault')
 
   const added = await w.ctx.run('add', { root, name: 'Smart Twin', minutes: 'auto', commit: true, anyway: true, wait: false })
+
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
   await w.ctx.run('kb_index', { id: added.id })
 
   const overlongSummary =
@@ -550,6 +566,8 @@ test('(f) Round 1 review regressions: empty-paths git.status + new-note dirtyOf,
   // Simulate stale prefs.default pointing to a deleted vault before connecting the first vault
   w.ctx.store.write('prefs.json', JSON.stringify({ default: 'ghost-removed-vault' }))
   const added = await w.ctx.run('add', { root, name: 'Review Twin', minutes: 'off', commit: true, anyway: true, wait: false })
+  // Laid out as a twin: set as the user's twin (the vault's Settings → Your twin) before Echo writes its index.
+  await w.ctx.run('set', { id: added.id, key: 'twin', value: 'on' })
   assert.equal((await w.ctx.run('vaults_summary', {})).defaultVaultId, added.id, 'heals stale default on first vault add')
 
   // 1 & 3 & 4a: `minutes: 'off'`, `vaults: [added.id]`, ISO timestamp `date: '2026-12-02T11:10:00Z'`, Base64 `/` Graph id, strict `git.status`!

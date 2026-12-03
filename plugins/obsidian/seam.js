@@ -119,7 +119,7 @@ export async function knAct(call, cmd, args = {}) {
     const id = a.command === 'add' ? r && r.id : a.args.id
     const all = await call('kn', id ? { id } : {})
     const vault = ((all && all.vaults) || []).find((v) => v.id === id) || { id, name: a.args.name || id }
-    return { ...(a.command === 'add' ? r : {}), vault }
+    return { ...(a.command === 'add' ? r : {}), ...(r && Array.isArray(r.unmarked) ? { unmarked: r.unmarked } : {}), vault }
   }
   if (a.command === 'index_add') return { ...r, added: r.added || 0 }
   return r

@@ -35,6 +35,8 @@ tests/fixtures/obsidian/down.sh <dir>                     # after the last case
   in `tests/reports/obsidian-knowledge-ui/`. "Ask the vault" opens the fake Claude in Echo's panel: never typed into.
 
 ### Minutes into vaults, sources and the twin preset (TC-038 on)
+- TC-071 and TC-072 run after TC-038 on its environment (`my-twin` your twin; `acme-notes` and `globex-notes` laid
+  out as twins and not set as one); TC-072 sets Acme notes as your twin in the window and my-twin back from the CLI.
 - Run in order (TC-038 to TC-050, TC-036 and TC-047/048 in the window) on one environment of their own (`DATA_NOW=2026-11-17T20:00`: the cases name the standard data's calls as made on that day). The standard data's calls
   with minutes are the calls; its threads (`acme-rollout`, `acme-renewal`, `globex-pilot`) and clients (`acme`) route
   them. Its default AI profile is `work`.

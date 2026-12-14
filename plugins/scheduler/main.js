@@ -104,6 +104,12 @@ export function slug(name) {
   return s.split('-').filter(Boolean).join('-').slice(0, 40).replace(/-+$/, '') || 'routine'
 }
 
+/** A short fingerprint of a routine's file (FNV-1a): which version the user saw. */
+export function digest(text) {
+  let h = 0x811c9dc5
+  for (const c of String(text)) { h ^= c.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0 }
+  return h.toString(16)
+}
 const list = (v) => String(v || '').replace(/^\[|\]$/g, '').split(/[,;]/).map((x) => x.trim()).filter(Boolean)
 
 export function parseRoutine(id, text) {
@@ -207,7 +213,23 @@ export function apply(ctx) {
   if (api) {
     api.command('routines', () => offered.routines(), { description: 'The routines: id, name, schedule and whether each is on', reads: true })
     api.command('runs', ({ id: r }) => offered.runs({ id: r }), { description: "A routine's runs, newest first: when, its state, what it sent, its cost", args: idArg, reads: true })
-    api.command('run', ({ id: r }) => offered.run({ id: r }), { description: 'Run a routine now; its answer goes where the routine sends it', args: idArg })
+    api.command('run', ({ id: r }, how) => offered.run({ id: r }, how), { description: 'Run a routine now; its answer goes where the routine sends it', args: idArg })
+    api.command('create', ({ id, name, schedule, prompt, profile, model, tools, deliver, mail_to, skip_empty } = {}) =>
+      offered.create({ id, name, schedule, prompt, profile, model, tools, deliver, mail_to, skip_empty }), {
+      description: 'Make a routine (name, schedule, prompt), or change one (its id; what you leave out stays): saved switched off — the user turns it on from Needs you now or Scheduler. Write the prompt with the user first',
+      args: {
+        name: 'what the user calls it',
+        prompt: "what Claude is asked each run, in the user's words",
+        profile: 'the AI profile it runs on; the default one when none',
+        model: "haiku, sonnet, opus or another model name; the profile's default when none",
+        skip_empty: 'true (the default): an answer with nothing worth sending is not sent',
+        schedule: 'daily 09:00, weekdays 09:00, mon,thu 09:00, every 2h, every 30m (15 minutes at least)',
+        id: 'a routine to change (routines gives the ids); none makes a new one',
+        tools: 'auto (the default) or skip (every permission check skipped)',
+        deliver: 'where its answer goes: any of teams, mail, telegram, today',
+        mail_to: 'addresses, when it goes by mail',
+      },
+    })
   }
   const offer = (name, fn) => { if (api) offered[name] = fn; else ctx.command(name, fn) }
   const running = new Set()
@@ -426,23 +448,58 @@ export function apply(ctx) {
     return { id: '_draft', run: stamp }
   })
 
-  ctx.command('save', (a) => save(a.routine || a))
+  // A routine Claude made or changed, until the user turns it on: `made/<id>.json` ({seen}, what the item showed) and an
+  // item in Needs you now. Neither Claude's `run` nor a Turn on for another version of it starts it.
+  const madeOf = (id) => { const t = ctx.store.read(`made/${id}.json`); return t == null ? null : JSON.parse(t) }
+  const accepted = (id) => { ctx.store.remove(`made/${id}.json`); ctx.inbox.clear(`made-${id}`) }
+  ctx.command('save', (a) => { const r = save(a.routine || a); if (r.enabled) accepted(r.id); return r })
+  // Claude's: saved off whatever it asked — only the user starts a routine Claude made or changed. Offered as `create`;
+  // the section's own is `save`, above. A change keeps what it leaves out.
+  const drafted = (input) => {
+    const given = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined))
+    const before = given.id ? get(given.id) : {}
+    if (typeof given.deliver === 'string') given.deliver = list(given.deliver)
+    if (given.skip_empty !== undefined) given.skip_empty = !(given.skip_empty === false || given.skip_empty === 'false')
+    const r = save({ ...before, ...given, enabled: false })
+    const seen = digest(ctx.store.read(`routines/${r.id}.md`))
+    ctx.store.write(`made/${r.id}.json`, JSON.stringify({ seen }))
+    const to = r.deliver.length ? `to ${r.deliver.join(', ')}${r.mail_to.length ? ` (${r.mail_to.slice(0, 2).join(', ')}${r.mail_to.length > 2 ? ` +${r.mail_to.length - 2}` : ''})` : ''}` : 'sent nowhere'
+    const prompt = r.prompt.replace(/\s+/g, ' ').trim()
+    ctx.inbox.set(`made-${r.id}`, {
+      title: `Claude ${before.id ? 'changed' : 'made'} a routine, off until you turn it on: “${r.name.slice(0, 50)}”`,
+      why: `${r.schedule} · ${r.tools === 'skip' ? 'every permission check skipped' : 'auto'} · “${prompt.length > 70 ? `${prompt.slice(0, 70)}…` : prompt}” · ${r.profile || 'default profile'}${r.model ? `, ${r.model}` : ''} · ${to}`,
+      go: 'settings/plugins',
+      actions: [{ label: 'Turn on', command: 'enable', args: { id: r.id, on: true, seen }, primary: true }, { label: 'Delete', command: 'remove', args: { id: r.id } }],
+    })
+    return { id: r.id, name: r.name, schedule: r.schedule, enabled: false, note: 'Saved switched off: the user turns it on from Needs you now or Settings → From plugins → Scheduler' }
+  }
+  if (api) offered.create = drafted
   ctx.command('remove', ({ id }) => {
     get(id)
     ctx.store.remove(`routines/${id}.md`)
     ctx.store.remove(`runs/${id}`)
     withState((st) => { delete st[id] })
     ctx.inbox.clear(`routine-${id}`)
+    accepted(id)
     return true
   })
-  ctx.command('enable', ({ id, on }) => {
+  ctx.command('enable', ({ id, on, seen }) => {
     get(id)
+    const m = madeOf(id)
+    if (on !== false && m && seen !== undefined && seen !== m.seen) throw new Error(`“${id}” was changed again since — read it again in Needs you now`)
     const text = setEnabled(ctx.store.read(`routines/${id}.md`), on !== false)
     const r = parseRoutine(id, text)
     ctx.store.write(`routines/${id}.md`, text)
+    if (r.enabled) accepted(id)
     return r
   })
   // Started, not waited for (a run takes minutes); `run_wait` waits (the CLI).
-  offer('run', ({ id }) => { get(id); run(id).catch((e) => ctx.log('run', id, e.message || e)); return { started: true } })
+  // Asked by Claude or another plugin (`from`), not one Claude made or changed; the section's Run now runs it.
+  offer('run', ({ id }, how) => {
+    const r = get(id)
+    if (how && how.from && madeOf(id)) throw new Error(`Claude made or changed “${r.name}”: it runs once the user turns it on`)
+    run(id).catch((e) => ctx.log('run', id, e.message || e))
+    return { started: true }
+  })
   ctx.command('run_wait', ({ id, deliver }) => run(id, deliver !== false))
 }

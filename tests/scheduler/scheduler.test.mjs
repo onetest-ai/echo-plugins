@@ -25,9 +25,13 @@ test('any other permission is refused', () => {
 
 test('switching a routine on or off changes only its enabled line: an old read routine stays read until saved', async () => {
   const old = routine('read')
-  const ctx = fakeCtx({ store: { 'routines/acme-digest.md': old } })
+  const ctx = fakeCtx({ store: { 'routines/acme-digest.md': old }, inbox: true })
   apply(ctx)
+  ctx.inbox.set('made-acme-digest', { title: 'Claude made the routine “Acme digest” — off until you turn it on' })
+  await ctx.run('enable', { id: 'acme-digest', on: false })
+  assert.ok(ctx.inboxNow['made-acme-digest'], 'switched off: the item stays')
   const r = await ctx.run('enable', { id: 'acme-digest', on: true })
+  assert.equal(ctx.inboxNow['made-acme-digest'], undefined, 'turned on: what Claude made is the user\'s now')
   assert.equal(r.enabled, true)
   assert.equal(r.tools, 'auto')
   const now = ctx.store.read('routines/acme-digest.md')

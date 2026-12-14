@@ -67,6 +67,12 @@
    "title": "On an Echo that has plugins' offered commands (ctx.expose), Scheduler offers other plugins and Claude in Echo `routines` (id, name, schedule, on) and `runs` (reading) and `run` (run now); on an older Echo they stay its own commands",
    "priority": "medium",
    "check": "agent"
+  },
+  {
+   "id": "F-SCH-12",
+   "title": "Claude in Echo makes a routine, or changes one (what it leaves out stays), with the offered `create`: always saved switched off, with a Needs you now item 'Claude made a routine, off until you turn it on: “X”' (schedule, permissions, where it goes and to whom, profile and model, the prompt's start) and Turn on / Delete; Claude's `run` refuses it until then (the section's Run now runs it); Turn on for a version since changed again is refused; turning it on or deleting it clears the item; a run that only reads can't call it",
+   "priority": "critical",
+   "check": "agent"
   }
  ]
 }

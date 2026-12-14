@@ -25,7 +25,7 @@ tags: [scheduler, offers, claude]
 | # | Action | Expected Result |
 |---|--------|----------------|
 | 1 | `echoctl plugin commands` | One entry: `scheduler`, "Your scheduled Claude prompts (routines): which there are, their runs, and running one now" |
-| 2 | `echoctl plugin commands scheduler`; `echoctl plugin commands scheduler runs` | Commands `routines` (`"reads": true`), `runs` (`"reads": true`), `run` (`"reads": false`); `runs` takes `id` (`"optional": false`, "the routine (routines gives the ids)") |
+| 2 | `echoctl plugin commands scheduler`; `echoctl plugin commands scheduler runs` | Commands `routines` (`"reads": true`), `runs` (`"reads": true`), `run` (`"reads": false`), `create` (`"reads": false`, TC-012); `runs` takes `id` (`"optional": false`, "the routine (routines gives the ids)") |
 | 3 | `echoctl core \| sed -n "/## Plugins. commands/,/## Plugins$/p"` | The line ``- `scheduler`: Your scheduled Claude prompts (routines): which there are, their runs, and running one now`` |
 | 4 | `mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call","arguments":{"id":"scheduler","name":"routines","args":{}}}}' --read` | `isError` false; its text lists `folder-notes` ("Folder notes", `daily 18:00`) and `gateway-digest` ("Gateway digest", `weekdays 08:30`), each `"enabled": false` |
 | 5 | `mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"call","arguments":{"id":"scheduler","name":"run","args":{"id":"folder-notes"}}}}' --read`; `ls "$RUNS"` | `isError` true, "scheduler's “run” may change things, and this run only reads"; no `folder-notes` run: `ls` finds no `folder-notes` in `$RUNS` (or no `$RUNS` at all) |

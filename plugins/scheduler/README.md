@@ -25,7 +25,7 @@ asks, a Friday wrap-up, meeting prep — and get the answer in Telegram, Teams o
   (Settings → AI & minutes → Claude's permissions). A routine from before set to read only, or to your folder
   session's permissions, runs and shows as Auto.
 - **Claude in Echo knows your routines**: what runs when, what a run answered or cost, why one failed — and helps you
-  write a new one, which you save in the section.
+  write a new one, and saves it for you switched off: you turn it on from Needs you now ("Turn on") or the section.
 - Runs on your AI profiles through Echo; costs as Claude Code reports them. Missed runs (Echo off) run once when Echo
   is back.
 

@@ -16,6 +16,9 @@ asks, a Friday wrap-up, meeting prep — and get the answer in Telegram, Teams o
   Claude did.
 - **Routines** are files in its folder of your data folder (`.echo/plugins/scheduler/routines/<id>.md`): a little
   frontmatter (schedule, profile, model, permissions, where to send) and your prompt.
+- **Schedules as you work**: days at one or several times (`weekdays 08:30`, `mon-fri 09:00, 13:00, 17:30`), or every
+  few hours or minutes — on the days you pick and only in the hours you give (`weekdays every 2h 09:00-19:00`: Monday to
+  Friday at 9, 11, … 19, nothing at night or at the weekend). The editor sets both and shows the next three runs.
 - **A model per routine**: the profile's default, Haiku, Sonnet or Opus — or any other name Claude Code takes with
   `--model` (a full id, a model your company's gateway names). A light routine on Haiku, a heavy one on Opus; the
   routine's row shows its model when one is set.

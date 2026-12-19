@@ -73,6 +73,12 @@
    "title": "Claude in Echo makes a routine, or changes one (what it leaves out stays), with the offered `create`: always saved switched off, with a Needs you now item 'Claude made a routine, off until you turn it on: “X”' (schedule, permissions, where it goes and to whom, profile and model, the prompt's start) and Turn on / Delete; Claude's `run` refuses it until then (the section's Run now runs it); Turn on for a version since changed again is refused; turning it on or deleting it clears the item; a run that only reads can't call it",
    "priority": "critical",
    "check": "agent"
+  },
+  {
+   "id": "F-SCH-13",
+   "title": "A routine's schedule takes days with several times a day (`mon-fri 09:00, 13:00, 17:30`) or days with an interval and the hours it runs in (`weekdays every 2h 09:00-19:00`: from the start, the end included, no run outside them or on other days); the editor sets both (days picked under Every few hours, every N hours or minutes, from/to; + Time and × for times) and reopens what it saved, or a hand-written one, as it was; its Next is the host's own; the row says it in words (\"Weekdays, every 2 h, 09:00–19:00\"); hours that end before they start, an interval under 15 minutes or a form it doesn't know are refused, saying why — from the editor and from Claude's `create`; the schedules of before read and run as before",
+   "priority": "critical",
+   "check": "agent"
   }
  ]
 }

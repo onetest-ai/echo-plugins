@@ -19,6 +19,7 @@ tests/fixtures/scheduler/down.sh <dir>                     # after the last case
   `acme-gw/sonnet-large`, `tools: read`) and `folder-notes` ("Folder notes", `tools: folder`).
 - Environments: TC-001–TC-005 run on one (TC-005 only reads its install), TC-006–TC-008 on a fresh one (TC-008 removes
   the plugin), and TC-009 and TC-010 each on a fresh one of its own — TC-004 saves `gateway-digest` as `tools: auto`,
-  and TC-010 needs it as it was written. A case's Preconditions say which.
+  and TC-010 needs it as it was written. TC-013 runs on its own or after TC-005 (it only adds routines). A case's
+  Preconditions say which.
 - A run without the window: `echoctl plugin call scheduler run_wait '{"id":"<id>","deliver":false}'`.
 - Besides `echoctl` and the window, a step may read files under `<dir>` (`cat`, `ls`, `grep`). Nothing else.

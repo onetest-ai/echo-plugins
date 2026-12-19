@@ -1,7 +1,8 @@
 // Scheduler — the client half (runs in the Echo window). Its own Settings section ("From plugins →
 // Scheduler"): a row per routine with its next and last run and what it cost; the selected routine in the
 // right panel with its runs; one run (the answer as sent, tokens and cost, where it went, what it did); the
-// editor (schedule by days, where to send, what Claude may do, Try it), started blank or from a template.
+// editor (days at one or several times, or every few hours or minutes in given hours; where to send, what Claude
+// may do, Try it), started blank or from a template.
 // Everything goes through the host half (`ctx.call`); the look is Echo's own tokens.
 
 const LABEL = { telegram: 'Telegram', teams: 'Teams', mail: 'Mail', today: 'Today' }
@@ -15,6 +16,102 @@ const PERMS = [
   ['skip', 'Skip all permission checks', 'Any tool, unattended. Only for prompts you fully trust.', 'warn'],
 ]
 const toolOf = (t) => (t === 'skip' ? 'skip' : 'auto')
+// The schedule as the host half reads it (main.js: parseSchedule, nextAfter — the same code, kept equal by
+// tests/scheduler/schedule.test.mjs), so the editor's "Next" is the host's own.
+const SCHEDULE_FORMS = 'daily 09:00 · weekdays 09:00 · mon,thu 09:00, 14:00 · every 2h · every 30m · weekdays every 2h 09:00-19:00'
+const hm = (h, m) => (+h > 23 || +m > 59 ? null : +h * 60 + +m)
+function parseDays(list, allIfEmpty) {
+  const days = [false, false, false, false, false, false, false]
+  if (!list) { if (allIfEmpty) days.fill(true); return days }
+  if (list === 'daily' || list === 'every day') return days.fill(true)
+  if (list === 'weekdays') return days.fill(true, 0, 5)
+  if (list === 'weekends') return days.fill(true, 5)
+  for (const d of list.split(/[,\s]+/).filter(Boolean)) {
+    const at = (x) => DAYS.findIndex((n) => x.startsWith(n))
+    const range = /^([a-z]+)-([a-z]+)$/.exec(d)
+    if (range) {
+      const a = at(range[1]), b = at(range[2])
+      if (a < 0 || b < 0) return null
+      for (let i = a; ; i = (i + 1) % 7) { days[i] = true; if (i === b) break }
+      continue
+    }
+    const i = at(d)
+    if (i < 0) return null
+    days[i] = true
+  }
+  return days
+}
+
+export function parseSchedule(text) {
+  const s = String(text || '').trim().toLowerCase().replace(/\s+/g, ' ')
+  const bad = () => new Error(`schedule “${s}”: ${SCHEDULE_FORMS}`)
+  let rest = s, win = null
+  const w = /\s*(\d{1,2}):(\d{2}) ?[-–] ?(\d{1,2}):(\d{2})$/.exec(rest)
+  if (w && /(^|\s)every \d/.test(rest)) {
+    const from = hm(w[1], w[2]), to = hm(w[3], w[4])
+    if (from == null || to == null) throw bad()
+    if (from >= to) throw new Error(`schedule “${s}”: the hours must start before they end, within one day (09:00-19:00)`)
+    win = { from, to }
+    rest = rest.slice(0, w.index).trim()
+  }
+  const ev = /(^|\s)every (\d+) ?(h|hours?|m|min|minutes?)$/.exec(rest)
+  if (ev) {
+    const minutes = +ev[2] * (ev[3][0] === 'h' ? 60 : 1)
+    if (minutes < 15 || minutes > 7 * 24 * 60) throw new Error('a routine runs at most every 15 minutes')
+    const dayList = rest.slice(0, ev.index).trim()
+    const days = parseDays(dayList, true)
+    if (!days || !days.includes(true)) throw bad()
+    // Longer than a day: counted from midnight of the day it is read on, as before; never with days or hours.
+    if (minutes > 24 * 60 && (win || dayList)) throw new Error(`schedule “${s}”: with days or hours, at most every 24 hours`)
+    return { days, every: minutes, from: win ? win.from : 0, to: win ? win.to : 24 * 60 - 1, window: !!win }
+  }
+  if (win) throw bad()
+  const m = /^(.*?) (\d{1,2}:\d{2}(?: ?, ?\d{1,2}:\d{2})*)$/.exec(s)
+  if (!m) throw bad()
+  const times = []
+  for (const t of m[2].split(',')) {
+    const [h, mi] = t.trim().split(':')
+    const v = hm(h, mi)
+    if (v == null) throw bad()
+    if (!times.includes(v)) times.push(v)
+  }
+  if (times.length > 24) throw new Error(`schedule “${s}”: at most 24 times a day`)
+  times.sort((a, b) => a - b)
+  const days = parseDays(m[1].trim(), false)
+  if (!days || !days.includes(true)) throw bad()
+  return { days, times }
+}
+
+/** The minutes of a day a schedule runs at. */
+const slotsOf = (sch) => {
+  if (sch.times) return sch.times
+  const out = []
+  for (let x = sch.from; x <= sch.to; x += sch.every) out.push(x)
+  return out
+}
+
+/** The first slot strictly after `t` (ms), in the computer's local time (its clock, as the user reads it). */
+export function nextAfter(sch, t) {
+  if (sch.every > 24 * 60) {
+    const d = new Date(t)
+    d.setHours(0, 0, 0, 0)
+    let s = d.getTime()
+    while (s <= t) s += sch.every * 60000
+    return s
+  }
+  const slots = slotsOf(sch)
+  for (let i = 0; i < 8; i++) {
+    const d = new Date(t)
+    d.setDate(d.getDate() + i)
+    if (!sch.days[(d.getDay() + 6) % 7]) continue
+    for (const x of slots) {
+      d.setHours(Math.floor(x / 60), x % 60, 0, 0)
+      if (d.getTime() > t) return d.getTime()
+    }
+  }
+  return t + 7 * 86400000
+}
+
 const SECTION = 'scheduler:main'
 const CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="7.5"/><path d="M12 9v4l2.5 2M9 3h6"/></svg>'
 
@@ -204,34 +301,47 @@ export function apply(ctx) {
   }
 
   // ── schedule as the editor sets it ──
+  // The editor's own: `mode` (daily · weekdays · days · every), the days, the times of a day (times modes) or the
+  // interval (`every` in `unit`, h or m) with its hours `from`–`to` (00:00–23:59: all day, written without hours).
+  const clockOf = (x) => `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`
+  const WEEKDAYS = [true, true, true, true, true, false, false]
   const fromSchedule = (s) => {
-    const t = String(s || '').trim().toLowerCase()
-    const ev = /^every\s+(\d+)\s*([hm])$/.exec(t)
-    if (ev) return { mode: 'every', hours: ev[2] === 'h' ? +ev[1] : Math.max(1, Math.round(+ev[1] / 60)), days: [true, true, true, true, true, false, false], time: '09:00' }
-    const m = /^(.*)\s+(\d{1,2}:\d{2})$/.exec(t)
-    if (!m) return { mode: 'weekdays', days: [true, true, true, true, true, false, false], time: '08:30', hours: 2 }
-    const list = m[1].trim(), days = [false, false, false, false, false, false, false]
-    if (list === 'daily' || list === 'every day') return { mode: 'daily', days: days.fill(true), time: m[2], hours: 2 }
-    if (list === 'weekdays') return { mode: 'weekdays', days: days.fill(true, 0, 5), time: m[2], hours: 2 }
-    for (const d of list.split(/[,\s]+/)) { const i = DAYS.findIndex((x) => d.startsWith(x)); if (i >= 0) days[i] = true }
-    return { mode: 'days', days, time: m[2], hours: 2 }
+    const base = { mode: 'weekdays', days: [...WEEKDAYS], times: ['08:30'], every: 2, unit: 'h', from: '09:00', to: '19:00' }
+    let sch
+    try { sch = parseSchedule(s) } catch { return base }
+    if (sch.every) {
+      const h = sch.every % 60 === 0
+      return { ...base, mode: 'every', days: sch.days, every: h ? sch.every / 60 : sch.every, unit: h ? 'h' : 'm', from: clockOf(sch.from), to: clockOf(sch.to), window: sch.window }
+    }
+    const n = sch.days.filter(Boolean).length
+    const mode = n === 7 ? 'daily' : n === 5 && sch.days.slice(0, 5).every(Boolean) ? 'weekdays' : 'days'
+    return { ...base, mode, days: sch.days, times: sch.times.map(clockOf) }
   }
-  const toSchedule = (e) => e.mode === 'every' ? `every ${e.hours}h` : e.mode === 'daily' ? `daily ${e.time}` : e.mode === 'weekdays' ? `weekdays ${e.time}` : `${DAYS.filter((_, i) => e.days[i]).join(',') || 'mon'} ${e.time}`
+  // The days a mode means (daily: all, weekdays: Mon–Fri; days and every: the ones picked).
+  const daysOf = (e) => (e.mode === 'daily' ? [true, true, true, true, true, true, true] : e.mode === 'weekdays' ? [...WEEKDAYS] : e.days)
+  const daysText = (days) => {
+    if (days.every(Boolean)) return 'daily'
+    if (days.slice(0, 5).every(Boolean) && !days[5] && !days[6]) return 'weekdays'
+    if (!days.slice(0, 5).some(Boolean) && days[5] && days[6]) return 'weekends'
+    return DAYS.filter((_, i) => days[i]).join(',') || 'mon'
+  }
+  const toSchedule = (e) => {
+    const days = daysOf(e)
+    if (e.mode === 'every') {
+      const d = days.every(Boolean) ? '' : `${daysText(days)} `
+      const hours = e.from === '00:00' && e.to === '23:59' && !e.window ? '' : ` ${e.from}-${e.to}`
+      return `${d}every ${e.every}${e.unit}${hours}`
+    }
+    const times = [...new Set(e.times.filter(Boolean))].sort()
+    return `${daysText(days)} ${(times.length ? times : ['09:00']).join(', ')}`
+  }
+  // The next three runs, by the host's own reading of what would be saved (null: it would be refused, and why).
   const nextThree = (e) => {
+    let sch
+    try { sch = parseSchedule(toSchedule(e)) } catch (err) { return { refused: err.message } }
     const out = []
     let t = Date.now()
-    for (let n = 0; n < 3; n++) {
-      let s = null
-      if (e.mode === 'every') { const d = new Date(t); d.setHours(0, 0, 0, 0); s = d.getTime(); while (s <= t) s += e.hours * 3600000 }
-      else {
-        const [h, m] = e.time.split(':').map(Number)
-        const days = e.mode === 'daily' ? [1, 1, 1, 1, 1, 1, 1] : e.mode === 'weekdays' ? [1, 1, 1, 1, 1, 0, 0] : e.days
-        for (let i = 0; i < 8 && s == null; i++) { const d = new Date(t); d.setDate(d.getDate() + i); d.setHours(h || 0, m || 0, 0, 0); if (days[(d.getDay() + 6) % 7] && d.getTime() > t) s = d.getTime() }
-      }
-      if (s == null) break
-      out.push(when(new Date(s).toISOString()))
-      t = s
-    }
+    for (let n = 0; n < 3; n++) { t = nextAfter(sch, t); out.push(when(new Date(t).toISOString())) }
     return out
   }
   // The model: the profile's own, one of Claude's three by its alias, or any name (Other…). Stored as one string.
@@ -242,7 +352,9 @@ export function apply(ctx) {
   const readForm = () => {
     const v = (id) => (document.getElementById(id) || {}).value
     if (!edit) return
-    for (const [k, id] of [['name', 'sch-name'], ['prompt', 'sch-prompt'], ['profile', 'sch-profile'], ['time', 'sch-time']]) if (v(id) != null) edit[k] = v(id)
+    for (const [k, id] of [['name', 'sch-name'], ['prompt', 'sch-prompt'], ['profile', 'sch-profile']]) if (v(id) != null) edit[k] = v(id)
+    for (const [k, id] of [['from', 'sch-from'], ['to', 'sch-to']]) if (v(id)) edit[k] = v(id)
+    edit.times = edit.times.map((x, i) => v(i ? `sch-time-${i}` : 'sch-time') || x)
     const other = v('sch-model')
     if (other != null && edit.modelPick === 'other') edit.model = other.trim()
     const pick = v('sch-model-pick')
@@ -255,8 +367,15 @@ export function apply(ctx) {
     }
     const to = v('sch-mailto')
     if (to != null) edit.mail_to = to.split(/[,;\s]+/).map((a) => a.trim()).filter(Boolean)
-    const hrs = v('sch-hours')
-    if (hrs != null) edit.hours = Math.max(1, Math.min(24, +hrs || 1))
+    const unit = v('sch-unit')
+    let n = v('sch-hours')
+    if (unit && (unit === 'm' ? 'm' : 'h') !== edit.unit) {
+      // Another unit: the same interval in it (2 hours → 120 minutes), not the number read again.
+      edit.unit = unit === 'm' ? 'm' : 'h'
+      n = edit.unit === 'm' ? edit.every * 60 : Math.round(edit.every / 60)
+    }
+    // At most every 15 minutes, at least once a day.
+    if (n != null && String(n) !== String(edit.every)) edit.every = edit.unit === 'm' ? Math.max(15, Math.min(1440, Math.round(+n) || 15)) : Math.max(1, Math.min(24, Math.round(+n) || 1))
   }
   const routineOf = (e) => ({ id: e.id || '', name: e.name, schedule: toSchedule(e), prompt: e.prompt, profile: e.profile || '', model: e.model || '', tools: toolOf(e.tools), deliver: e.deliver, mail_to: e.mailOthers ? e.mail_to : [], skip_empty: e.skip_empty !== false, enabled: e.enabled !== false })
 
@@ -571,13 +690,19 @@ export function apply(ctx) {
     const P = data.profiles || { profiles: [] }
     const crumbs = `<div class="sch-crumb"><button data-sch-list>Scheduler</button><span>›</span><span>${e.id ? esc(e.name) : 'New routine'}</span>${e.id ? '<span>›</span><span>Edit</span>' : ''}</div>`
     const modes = [['daily', 'Every day'], ['weekdays', 'Weekdays'], ['days', 'Some days'], ['every', 'Every few hours']]
+    const picked = daysOf(e)
     const dayBtns = DAY_SHORT.map((l, i) => {
-      const on = e.mode === 'daily' || (e.mode === 'weekdays' && i < 5) || (e.mode === 'days' && e.days[i])
-      return `<button class="sch-day${on ? ' on' : ''}" data-sch-day="${i}" aria-pressed="${on}"${e.mode === 'days' ? '' : ' disabled'}>${l}</button>`
+      const free = e.mode === 'days' || e.mode === 'every'
+      return `<button class="sch-day${picked[i] ? ' on' : ''}" data-sch-day="${i}" aria-pressed="${picked[i]}"${free ? '' : ' disabled'}>${l}</button>`
     }).join('')
+    const timeIn = (x, i) => `<input class="sch-in" id="${i ? `sch-time-${i}` : 'sch-time'}" type="time" value="${esc(x)}" aria-label="${i ? `Time ${i + 1}` : 'Time'}" style="width:96px">${e.times.length > 1 ? `<button class="btn ghost" data-sch-deltime="${i}" aria-label="Remove ${esc(x)}" title="Remove this time">×</button>` : ''}`
     const timeRow = e.mode === 'every'
-      ? `<div style="display:flex;gap:8px;align-items:center"><label class="sch-sub" for="sch-hours">every</label><input class="sch-in" id="sch-hours" type="number" min="1" max="24" value="${esc(String(e.hours))}" style="width:70px"><span class="sch-sub">hours, from midnight</span></div>`
-      : `<div style="display:flex;gap:4px;align-items:center">${dayBtns}<span style="width:10px"></span><label class="sch-sub" for="sch-time">at</label><input class="sch-in" id="sch-time" type="time" value="${esc(e.time)}" style="width:96px"></div>`
+      ? `<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">${dayBtns}</div>
+         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="sch-sub" for="sch-hours">every</label><input class="sch-in" id="sch-hours" type="number" min="${e.unit === 'm' ? 15 : 1}" max="${e.unit === 'm' ? 1440 : Math.max(24, e.every)}" value="${esc(String(e.every))}" style="width:70px"><select class="sch-in" id="sch-unit" aria-label="Unit" style="width:100px"><option value="h"${e.unit === 'h' ? ' selected' : ''}>hours</option><option value="m"${e.unit === 'm' ? ' selected' : ''}>minutes</option></select></div>
+         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="sch-sub" for="sch-from">from</label><input class="sch-in" id="sch-from" type="time" value="${esc(e.from)}" style="width:96px"><label class="sch-sub" for="sch-to">to</label><input class="sch-in" id="sch-to" type="time" value="${esc(e.to)}" style="width:96px"></div>
+         <span class="sch-sub">From 00:00 to 23:59 is all day. The last run is at or before “to”.</span>`
+      : `<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">${dayBtns}<span style="width:10px"></span><label class="sch-sub" for="sch-time">at</label>${e.times.map(timeIn).join('')}${e.times.length < 24 ? '<button class="btn ghost" data-sch-addtime title="Run at another time of the day too">+ Time</button>' : ''}</div>`
+    const next = nextThree(e)
     const dest = (k, sub, right) => `<button class="sch-dest${e.deliver.includes(k) ? ' on' : ''}" data-sch-to="${k}"${ready[k] ? '' : ' disabled'}><span class="sch-cb${e.deliver.includes(k) ? ' on' : ''}" aria-hidden="true">${e.deliver.includes(k) ? '✓' : ''}</span><div><b style="font-weight:600;font-size:12.5px">${esc(label(k))}</b><div class="sch-sub">${sub}</div></div><span class="sch-sub">${right}</span></button>`
     const avg = (() => { const r = data.routines.find((x) => x.id === e.id); const c = r ? r.runs.filter((x) => x.cost != null) : []; return c.length ? c.reduce((a, x) => a + x.cost, 0) / c.length : null })()
     const tr = trial && trial.detail
@@ -597,7 +722,7 @@ export function apply(ctx) {
         </div>
         <div class="sch-col">
           <div class="sch-f"><span class="sch-lbl">When</span><div class="sch-chips" role="group" aria-label="Repeat">${modes.map(([m, l]) => `<button class="sch-chip${e.mode === m ? ' on' : ''}" data-sch-mode="${m}" aria-pressed="${e.mode === m}">${l}</button>`).join('')}</div>${timeRow}
-            <span class="sch-sub sch-num">Next: ${nextThree(e).join(' · ') || '—'}. Missed while Echo is off → runs once when it’s back.</span></div>
+            ${!next.refused ? `<span class="sch-sub sch-num">Next: ${next.join(' · ')}. Missed while Echo is off → runs once when it’s back.</span>` : `<span class="sch-sub error">${/start before they end/.test(next.refused) ? '“From” must come before “to”, within one day.' : esc(next.refused.replace(/^schedule “[^”]*”: /, ''))}</span>`}</div>
           <div class="sch-f"><span class="sch-lbl">Send the answer to</span>
             ${dest('mail', e.mailOthers ? 'To the addresses below' : 'To you — or <u data-sch-others>other addresses</u>', ready.mail ? esc(d.account || '') : 'Sign in to Microsoft 365')}
             ${e.mailOthers ? `<div style="display:flex;gap:8px;align-items:center"><input class="sch-in" id="sch-mailto" style="flex:1" value="${esc(e.mail_to.join(', '))}" placeholder="name@company.example, …"><button class="btn ghost" data-sch-others>To me</button></div><span class="sch-sub">Mail to others goes from your account, as written — nobody reviews it first.</span>` : ''}
@@ -638,7 +763,7 @@ export function apply(ctx) {
   ctx.palette.add({ label: 'Scheduler: new routine from a template', keywords: 'routine plan monday friday prep', run: () => { page = 'list'; setTab('routines'); picker = true; ctx.go(`settings/${SECTION}`) } })
 
   listen('click', async (ev) => {
-    const t = ev.target.closest && ev.target.closest('[data-sch-sel],[data-sch-on],[data-sch-new],[data-sch-tpl],[data-sch-blank],[data-sch-run],[data-sch-edit],[data-sch-runopen],[data-sch-list],[data-sch-back],[data-sch-prompt],[data-sch-mode],[data-sch-day],[data-sch-to],[data-sch-others],[data-sch-skip],[data-sch-perm],[data-sch-save],[data-sch-del],[data-sch-try],[data-sch-trialclose],[data-sch-open],[data-sch-connect],[data-sch-nightdef],[data-sch-tab],[data-sch-jedit],[data-sch-nightedit],[data-sch-nightdone],[data-sch-jsel],[data-sch-jsave],[data-sch-jdef],[data-sch-jnightd]')
+    const t = ev.target.closest && ev.target.closest('[data-sch-sel],[data-sch-on],[data-sch-new],[data-sch-tpl],[data-sch-blank],[data-sch-run],[data-sch-edit],[data-sch-runopen],[data-sch-list],[data-sch-back],[data-sch-prompt],[data-sch-mode],[data-sch-day],[data-sch-addtime],[data-sch-deltime],[data-sch-to],[data-sch-others],[data-sch-skip],[data-sch-perm],[data-sch-save],[data-sch-del],[data-sch-try],[data-sch-trialclose],[data-sch-open],[data-sch-connect],[data-sch-nightdef],[data-sch-tab],[data-sch-jedit],[data-sch-nightedit],[data-sch-nightdone],[data-sch-jsel],[data-sch-jsave],[data-sch-jdef],[data-sch-jnightd]')
     if (!t) { if (picker && !(ev.target.closest && ev.target.closest('.sch-pick'))) { picker = false; ctx.render() } return }
     const d = t.dataset
     if (page === 'edit') readForm()
@@ -663,8 +788,28 @@ export function apply(ctx) {
     if ('schList' in d) { page = 'list'; edit = null; jobEdit = null; error = ''; jobsErr = ''; return ctx.render() }
     if (d.schBack) { page = 'list'; sel = d.schBack; ctx.showPanel('routine'); return ctx.render() }
     if ('schPrompt' in d) { runView.prompt = !runView.prompt; return ctx.render() }
-    if (d.schMode) { edit.mode = d.schMode; if (edit.mode === 'days' && !edit.days.some(Boolean)) edit.days = [true, false, false, false, false, false, false]; return ctx.render() }
-    if (d.schDay) { const i = +d.schDay; edit.days[i] = !edit.days[i]; if (!edit.days.some(Boolean)) edit.days[i] = true; return ctx.render() }
+    if (d.schMode) {
+      readForm()
+      const free = (m) => m === 'days' || m === 'every'
+      // Days picked by hand are kept for a way back (Some days → Every day → Some days); a fixed mode's are taken over.
+      if (free(edit.mode)) edit.picked = [...edit.days]
+      else if (free(d.schMode)) edit.days = edit.picked ? [...edit.picked] : [...daysOf(edit)]
+      edit.mode = d.schMode
+      return ctx.render()
+    }
+    if ('schAddtime' in d) {
+      readForm()
+      // A time not there yet: 4 hours after the last, else the next free hour after it.
+      const last = edit.times[edit.times.length - 1] || '09:00'
+      const [h, m] = last.split(':').map(Number)
+      for (const k of [4, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]) {
+        const t = clockOf((((h || 0) + k) % 24) * 60 + (m || 0))
+        if (!edit.times.includes(t)) { edit.times.push(t); break }
+      }
+      return ctx.render()
+    }
+    if (d.schDeltime) { readForm(); edit.times.splice(+d.schDeltime, 1); return ctx.render() }
+    if (d.schDay) { readForm(); const i = +d.schDay; edit.days[i] = !edit.days[i]; if (!edit.days.some(Boolean)) edit.days[i] = true; return ctx.render() }
     if (d.schTo) { const k = d.schTo; edit.deliver = edit.deliver.includes(k) ? edit.deliver.filter((x) => x !== k) : [...edit.deliver, k]; return ctx.render() }
     if ('schOthers' in d) { ev.stopPropagation(); edit.mailOthers = !edit.mailOthers; if (edit.mailOthers && !edit.deliver.includes('mail')) edit.deliver.push('mail'); return ctx.render() }
     if ('schSkip' in d) { edit.skip_empty = edit.skip_empty === false; return ctx.render() }
@@ -711,7 +856,7 @@ export function apply(ctx) {
   listen('input', (ev) => { if (page === 'edit' && ev.target && ev.target.id === 'sch-hours') readForm() })
   listen('change', (ev) => {
     const j = ev.target && ev.target.dataset
-    if (page === 'edit' && ev.target && ['sch-time', 'sch-hours', 'sch-model-pick'].includes(ev.target.id)) {
+    if (page === 'edit' && ev.target && (['sch-hours', 'sch-unit', 'sch-from', 'sch-to', 'sch-model-pick'].includes(ev.target.id) || /^sch-time(-\d+)?$/.test(ev.target.id))) {
       readForm(); ctx.render()
       if (ev.target.id === 'sch-model-pick' && edit.modelPick === 'other') { const o = document.getElementById('sch-model'); if (o) o.focus() }
     }

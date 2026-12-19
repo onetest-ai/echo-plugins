@@ -5,7 +5,8 @@
 //
 //   ---
 //   name: Monday asks
-//   schedule: mon 09:00        # daily HH:MM · weekdays HH:MM · mon,thu HH:MM · every 2h · every 30m
+//   schedule: mon 09:00        # daily HH:MM · weekdays HH:MM · mon,thu HH:MM, HH:MM · every 2h · every 30m
+//                              # · weekdays every 2h 09:00-19:00 (days, an interval and its hours)
 //   profile:                   # an AI profile id (empty: the default)
 //   model:                     # empty: the profile's minutes model
 //   tools: auto                # auto · skip — the user's pick, the prompt being theirs (read, folder: before, taken as auto)
@@ -39,58 +40,121 @@ const KEEP_RUNS = 20
 
 // ── schedule ──
 
-export function parseSchedule(text) {
-  const s = String(text || '').trim().toLowerCase()
-  const bad = () => new Error(`schedule “${s}”: daily 09:00 · weekdays 09:00 · mon,thu 09:00 · every 2h · every 30m`)
-  if (s.startsWith('every ')) {
-    const m = /^every\s+(\d+)\s*([hm])$/.exec(s)
-    if (!m) throw bad()
-    const minutes = +m[1] * (m[2] === 'h' ? 60 : 1)
-    if (minutes < 15 || minutes > 7 * 24 * 60) throw new Error('a routine runs at most every 15 minutes')
-    return { every: minutes }
-  }
-  const m = /^(.*)\s+(\d{1,2}):(\d{2})$/.exec(s)
-  if (!m || +m[2] > 23 || +m[3] > 59) throw bad()
+// A schedule is days and either times or an interval, as the user writes it:
+//   daily 09:00 · weekdays 09:00 · mon,thu 09:00 · mon-fri 09:00, 13:00, 17:30   (times: up to 24 a day)
+//   every 2h · every 30m · weekdays every 2h 09:00-19:00 · sat,sun every 3h 10:00-16:00   (an interval)
+// An interval counts from its window's start (no window: midnight to midnight) and runs while it is in the window,
+// its end included; no days: every day. A window is within one day (09:00-19:00, never 22:00-02:00).
+export const SCHEDULE_FORMS = 'daily 09:00 · weekdays 09:00 · mon,thu 09:00, 14:00 · every 2h · every 30m · weekdays every 2h 09:00-19:00'
+const hm = (h, m) => (+h > 23 || +m > 59 ? null : +h * 60 + +m)
+function parseDays(list, allIfEmpty) {
   const days = [false, false, false, false, false, false, false]
-  const list = m[1].trim()
-  if (list === 'daily' || list === 'every day') days.fill(true)
-  else if (list === 'weekdays') days.fill(true, 0, 5)
-  else if (list === 'weekends') days.fill(true, 5)
-  else for (const d of list.split(/[,\s]+/).filter(Boolean)) {
-    const i = DAYS.findIndex((x) => d.startsWith(x))
-    if (i < 0) throw bad()
+  if (!list) { if (allIfEmpty) days.fill(true); return days }
+  if (list === 'daily' || list === 'every day') return days.fill(true)
+  if (list === 'weekdays') return days.fill(true, 0, 5)
+  if (list === 'weekends') return days.fill(true, 5)
+  for (const d of list.split(/[,\s]+/).filter(Boolean)) {
+    const at = (x) => DAYS.findIndex((n) => x.startsWith(n))
+    const range = /^([a-z]+)-([a-z]+)$/.exec(d)
+    if (range) {
+      const a = at(range[1]), b = at(range[2])
+      if (a < 0 || b < 0) return null
+      for (let i = a; ; i = (i + 1) % 7) { days[i] = true; if (i === b) break }
+      continue
+    }
+    const i = at(d)
+    if (i < 0) return null
     days[i] = true
   }
-  if (!days.includes(true)) throw bad()
-  return { days, h: +m[2], m: +m[3] }
+  return days
 }
 
-/** The first slot strictly after `t` (ms), in the computer's local time. */
+export function parseSchedule(text) {
+  const s = String(text || '').trim().toLowerCase().replace(/\s+/g, ' ')
+  const bad = () => new Error(`schedule “${s}”: ${SCHEDULE_FORMS}`)
+  let rest = s, win = null
+  const w = /\s*(\d{1,2}):(\d{2}) ?[-–] ?(\d{1,2}):(\d{2})$/.exec(rest)
+  if (w && /(^|\s)every \d/.test(rest)) {
+    const from = hm(w[1], w[2]), to = hm(w[3], w[4])
+    if (from == null || to == null) throw bad()
+    if (from >= to) throw new Error(`schedule “${s}”: the hours must start before they end, within one day (09:00-19:00)`)
+    win = { from, to }
+    rest = rest.slice(0, w.index).trim()
+  }
+  const ev = /(^|\s)every (\d+) ?(h|hours?|m|min|minutes?)$/.exec(rest)
+  if (ev) {
+    const minutes = +ev[2] * (ev[3][0] === 'h' ? 60 : 1)
+    if (minutes < 15 || minutes > 7 * 24 * 60) throw new Error('a routine runs at most every 15 minutes')
+    const dayList = rest.slice(0, ev.index).trim()
+    const days = parseDays(dayList, true)
+    if (!days || !days.includes(true)) throw bad()
+    // Longer than a day: counted from midnight of the day it is read on, as before; never with days or hours.
+    if (minutes > 24 * 60 && (win || dayList)) throw new Error(`schedule “${s}”: with days or hours, at most every 24 hours`)
+    return { days, every: minutes, from: win ? win.from : 0, to: win ? win.to : 24 * 60 - 1, window: !!win }
+  }
+  if (win) throw bad()
+  const m = /^(.*?) (\d{1,2}:\d{2}(?: ?, ?\d{1,2}:\d{2})*)$/.exec(s)
+  if (!m) throw bad()
+  const times = []
+  for (const t of m[2].split(',')) {
+    const [h, mi] = t.trim().split(':')
+    const v = hm(h, mi)
+    if (v == null) throw bad()
+    if (!times.includes(v)) times.push(v)
+  }
+  if (times.length > 24) throw new Error(`schedule “${s}”: at most 24 times a day`)
+  times.sort((a, b) => a - b)
+  const days = parseDays(m[1].trim(), false)
+  if (!days || !days.includes(true)) throw bad()
+  return { days, times }
+}
+
+/** The minutes of a day a schedule runs at. */
+const slotsOf = (sch) => {
+  if (sch.times) return sch.times
+  const out = []
+  for (let x = sch.from; x <= sch.to; x += sch.every) out.push(x)
+  return out
+}
+
+/** The first slot strictly after `t` (ms), in the computer's local time (its clock, as the user reads it). */
 export function nextAfter(sch, t) {
-  if (sch.every) {
+  if (sch.every > 24 * 60) {
     const d = new Date(t)
     d.setHours(0, 0, 0, 0)
     let s = d.getTime()
     while (s <= t) s += sch.every * 60000
     return s
   }
+  const slots = slotsOf(sch)
   for (let i = 0; i < 8; i++) {
     const d = new Date(t)
     d.setDate(d.getDate() + i)
-    d.setHours(sch.h, sch.m, 0, 0)
-    const wd = (d.getDay() + 6) % 7
-    if (sch.days[wd] && d.getTime() > t) return d.getTime()
+    if (!sch.days[(d.getDay() + 6) % 7]) continue
+    for (const x of slots) {
+      d.setHours(Math.floor(x / 60), x % 60, 0, 0)
+      if (d.getTime() > t) return d.getTime()
+    }
   }
   return t + 7 * 86400000
 }
 
+const clock = (x) => `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`
+const daysWords = (days) => {
+  const n = days.filter(Boolean).length
+  if (n === 7) return 'Every day'
+  if (n === 5 && days.slice(0, 5).every(Boolean)) return 'Weekdays'
+  if (n === 2 && days[5] && days[6]) return 'Weekends'
+  return DAY_NAMES.filter((_, i) => days[i]).join(', ')
+}
+
 export function words(sch) {
-  if (sch.every) return sch.every % 60 === 0 ? `Every ${sch.every / 60} h` : `Every ${sch.every} min`
-  const t = `${String(sch.h).padStart(2, '0')}:${String(sch.m).padStart(2, '0')}`
-  const n = sch.days.filter(Boolean).length
-  if (n === 7) return `Every day at ${t}`
-  if (n === 5 && sch.days.slice(0, 5).every(Boolean)) return `Weekdays at ${t}`
-  return `${DAY_NAMES.filter((_, i) => sch.days[i]).join(', ')} at ${t}`
+  if (sch.times) return `${daysWords(sch.days)} at ${sch.times.map(clock).join(', ')}`
+  const every = sch.every % 60 === 0 ? `every ${sch.every / 60} h` : `every ${sch.every} min`
+  const parts = sch.days.every(Boolean) ? [] : [daysWords(sch.days)]
+  parts.push(parts.length ? every : every[0].toUpperCase() + every.slice(1))
+  if (sch.window) parts.push(`${clock(sch.from)}–${clock(sch.to)}`)
+  return parts.join(', ')
 }
 
 // ── routine files ──
@@ -223,7 +287,7 @@ export function apply(ctx) {
         profile: 'the AI profile it runs on; the default one when none',
         model: "haiku, sonnet, opus or another model name; the profile's default when none",
         skip_empty: 'true (the default): an answer with nothing worth sending is not sent',
-        schedule: 'daily 09:00, weekdays 09:00, mon,thu 09:00, every 2h, every 30m (15 minutes at least)',
+        schedule: 'daily 09:00, weekdays 09:00, mon,thu 09:00, 14:00 (several times), every 2h, every 30m (15 minutes at least), weekdays every 2h 09:00-19:00 (days, an interval of at most 24 hours and the hours it runs in, within one day)',
         id: 'a routine to change (routines gives the ids); none makes a new one',
         tools: 'auto (the default) or skip (every permission check skipped)',
         deliver: 'where its answer goes: any of teams, mail, telegram, today',

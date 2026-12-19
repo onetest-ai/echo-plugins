@@ -20,7 +20,7 @@ a run Echo started is refused, so tell them where instead. The jobs run on their
 - `routines/<id>.md` — one routine a file: frontmatter (`name`, `schedule` — days at one or several times
   (`daily 09:00`, `weekdays 09:00`, `mon,thu 09:00, 14:00`, `mon-fri 08:30`, `weekends 10:00`), or an interval, at most
   every 15 minutes, on days and in hours when given (`every 2h`, `every 30m`, `weekdays every 2h 09:00-19:00`: Monday
-  to Friday at 9, 11, … 19, the end included; hours within one day) —, `profile`, `model`, `tools` — `auto` (Claude Code's
+  to Friday at 9, 11, … 19, the end included; hours within one day; with days or hours at most every 24 hours) —, `profile`, `model`, `tools` — `auto` (Claude Code's
   auto mode; on a model without it, edits accepted) or `skip` (every permission check skipped): a run acts on its own
   either way; `read` and `folder`, from before, are Auto —, `deliver` —
   `teams`, `mail`, `telegram`, `today` —, `mail_to`, `skip_empty`, `enabled`), then the user's prompt.

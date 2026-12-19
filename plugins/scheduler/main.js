@@ -85,8 +85,11 @@ export function parseSchedule(text) {
   if (ev) {
     const minutes = +ev[2] * (ev[3][0] === 'h' ? 60 : 1)
     if (minutes < 15 || minutes > 7 * 24 * 60) throw new Error('a routine runs at most every 15 minutes')
-    const days = parseDays(rest.slice(0, ev.index).trim(), true)
+    const dayList = rest.slice(0, ev.index).trim()
+    const days = parseDays(dayList, true)
     if (!days || !days.includes(true)) throw bad()
+    // Longer than a day: counted from midnight of the day it is read on, as before; never with days or hours.
+    if (minutes > 24 * 60 && (win || dayList)) throw new Error(`schedule “${s}”: with days or hours, at most every 24 hours`)
     return { days, every: minutes, from: win ? win.from : 0, to: win ? win.to : 24 * 60 - 1, window: !!win }
   }
   if (win) throw bad()
@@ -116,6 +119,13 @@ const slotsOf = (sch) => {
 
 /** The first slot strictly after `t` (ms), in the computer's local time (its clock, as the user reads it). */
 export function nextAfter(sch, t) {
+  if (sch.every > 24 * 60) {
+    const d = new Date(t)
+    d.setHours(0, 0, 0, 0)
+    let s = d.getTime()
+    while (s <= t) s += sch.every * 60000
+    return s
+  }
   const slots = slotsOf(sch)
   for (let i = 0; i < 8; i++) {
     const d = new Date(t)
@@ -277,7 +287,7 @@ export function apply(ctx) {
         profile: 'the AI profile it runs on; the default one when none',
         model: "haiku, sonnet, opus or another model name; the profile's default when none",
         skip_empty: 'true (the default): an answer with nothing worth sending is not sent',
-        schedule: 'daily 09:00, weekdays 09:00, mon,thu 09:00, 14:00 (several times), every 2h, every 30m (15 minutes at least), weekdays every 2h 09:00-19:00 (days, an interval and the hours it runs in, within one day)',
+        schedule: 'daily 09:00, weekdays 09:00, mon,thu 09:00, 14:00 (several times), every 2h, every 30m (15 minutes at least), weekdays every 2h 09:00-19:00 (days, an interval of at most 24 hours and the hours it runs in, within one day)',
         id: 'a routine to change (routines gives the ids); none makes a new one',
         tools: 'auto (the default) or skip (every permission check skipped)',
         deliver: 'where its answer goes: any of teams, mail, telegram, today',
